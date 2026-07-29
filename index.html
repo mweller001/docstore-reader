@@ -98,34 +98,44 @@
     padding:8px 10px; outline:none;
   }
   #filter:focus{ border-color:var(--link) }
-  #tree{ overflow:auto; padding:8px 8px 24px; flex:1 1 auto; -webkit-overflow-scrolling:touch; }
+  #tree{ overflow:auto; padding:8px 6px 24px; flex:1 1 auto; -webkit-overflow-scrolling:touch; }
 
-  .grp{ margin:8px 6px 2px; }
-  .grp > .ghead{
-    display:flex; align-items:center; gap:8px; padding:6px 8px;
-    font-family:var(--mono); font-size:11.5px; letter-spacing:.06em; text-transform:uppercase;
-    color:var(--ink-2); cursor:pointer; user-select:none; border-radius:6px;
+  /* every node (folder or file) is a row; depth sets the indent via --d */
+  .node{
+    display:flex; align-items:baseline; gap:7px; border-radius:6px; cursor:pointer;
+    padding:5px 8px; padding-left:calc(10px + var(--d,0) * 15px); color:var(--ink);
+    user-select:none;
   }
-  .grp > .ghead:hover{ background:var(--sel) }
-  .grp .tab{ width:9px; height:9px; border-radius:3px; flex:0 0 auto; }
-  .grp .caret{ margin-left:auto; color:var(--ink-3); font-size:11px; transition:transform .12s; }
-  .grp.closed .caret{ transform:rotate(-90deg) }
-  .grp.closed .gbody{ display:none }
+  .node:hover{ background:var(--sel) }
+  .node .car{ flex:0 0 auto; width:12px; color:var(--ink-3); font-size:10px;
+    transition:transform .12s; text-align:center; }
+  .node.closed .car{ transform:rotate(-90deg) }
+  .node .car.leaf{ visibility:hidden }
 
-  .row{
-    display:flex; align-items:baseline; gap:8px; padding:5px 8px 5px 24px;
-    border-radius:6px; cursor:pointer; color:var(--ink);
-  }
-  .row:hover{ background:var(--sel) }
-  .row.sel{ background:var(--sel); }
-  .row.sel .name{ font-weight:600 }
-  .row .path{
-    font-family:var(--mono); font-size:12.5px; color:var(--ink-2);
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; direction:rtl; text-align:left;
-  }
-  .row .name{ display:block }
-  .row .meta{ font-family:var(--mono); font-size:10.5px; color:var(--ink-3); flex:0 0 auto; }
-  .depth{ padding-left:calc(24px + var(--dd,0px)); }
+  /* owner rows: their tab carries the one accent, label in mono caps */
+  .node.owner{ font-family:var(--mono); font-size:11.5px; letter-spacing:.06em;
+    text-transform:uppercase; color:var(--ink-2); margin-top:6px; }
+  .node.owner .tab{ width:9px; height:9px; border-radius:3px; flex:0 0 auto; }
+  .node.owner .ct{ color:var(--ink-3); text-transform:none; letter-spacing:0; margin-left:2px; }
+
+  /* folder rows */
+  .node.dir{ font-family:var(--sans); font-size:13.5px; color:var(--ink-2); }
+  .node.dir .fname{ font-weight:500 }
+
+  /* file rows */
+  .node.file{ font-family:var(--sans); font-size:14px; }
+  .node.file.sel{ background:var(--sel) }
+  .node.file.sel .fname{ font-weight:600 }
+  .node .fname{ flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis; }
+  .node .ic{ flex:0 0 auto; color:var(--ink-3); font-size:11px; width:12px; text-align:center; }
+  .node .meta{ flex:0 0 auto; font-family:var(--mono); font-size:10px; color:var(--ink-3); }
+
+  /* filter: matches stay full strength, non-matches dim but keep their place */
+  .node.dim{ opacity:.38 }
+  .node.hit .fname{ color:var(--ink); font-weight:600 }
+
+  .treemsg{ padding:18px 14px; color:var(--ink-3); font-family:var(--mono); font-size:12.5px; }
 
   /* --------------------------------------------------------------- reading */
   #read{ overflow:auto; min-height:0; -webkit-overflow-scrolling:touch; }
@@ -302,69 +312,149 @@
   }
 
   // ------------------------------------------------------------------ tree
-  function buildTree(filter){
-    var tree = $("tree");
-    tree.innerHTML = "";
-    var f = (filter || "").toLowerCase();
+  // Persisted open/closed state, keyed per owner-tree so each device — and
+  // each person — remembers independently. Falls back silently if storage
+  // is unavailable (private mode, etc): owners open, everything else closed.
+  var LSKEY = "docstore-reader:open";
+  var openState = {};      // node-key -> true(open)/false(closed)
+  var stateLoaded = false;
 
-    // group by owner (top-level organizing fact), then sort paths within
-    var groups = {};
-    files.forEach(function(it){
-      if (f && it.path.toLowerCase().indexOf(f) === -1) return;
-      var o = ownerOf(it.path);
-      (groups[o] = groups[o] || []).push(it);
+  function loadState(){
+    if (stateLoaded) return;
+    stateLoaded = true;
+    try {
+      var raw = localStorage.getItem(LSKEY + ":" + ($("who").textContent || "?"));
+      if (raw) openState = JSON.parse(raw) || {};
+    } catch(e){ openState = {}; }
+  }
+  function saveState(){
+    try {
+      localStorage.setItem(LSKEY + ":" + ($("who").textContent || "?"),
+        JSON.stringify(openState));
+    } catch(e){ /* storage unavailable — no memory this session, no error */ }
+  }
+  // default: owners open, deeper folders closed, unless remembered otherwise
+  function isOpen(key, isOwner){
+    if (key in openState) return openState[key];
+    return !!isOwner;   // owners default open, dirs default closed
+  }
+
+  // Build a nested model grouped by owner. Each node is an owner, a dir, or a file.
+  function buildModel(list){
+    var roots = {};
+    list.forEach(function(it){
+      var owner = ownerOf(it.path);
+      var seg = it.path.split("/");
+      var start = (seg[0] === "documents") ? 2 : 1;
+      var rest = seg.slice(start);
+      if (!roots[owner]) roots[owner] = { name:owner, type:"owner", children:{}, count:0 };
+      var node = roots[owner];
+      node.count++;
+      for (var i=0;i<rest.length;i++){
+        var part = rest[i], leaf = (i === rest.length-1);
+        if (leaf){
+          node.children[part] = { name:part, type:"file", path:it.path, updated_at:it.updated_at };
+        } else {
+          if (!node.children[part] || node.children[part].type !== "dir")
+            node.children[part] = { name:part, type:"dir", children:{} };
+          node = node.children[part];
+        }
+      }
     });
+    return roots;
+  }
+  // dirs before files, each alpha
+  function orderedKeys(children){
+    return Object.keys(children).sort(function(a,b){
+      var da = (children[a].type === "dir") ? 0 : 1;
+      var db = (children[b].type === "dir") ? 0 : 1;
+      return da - db || a.localeCompare(b);
+    });
+  }
 
-    var owners = Object.keys(groups).sort(function(a,b){
-      // mark, anastasia, shared first (household order), then the rest alpha
-      var rank = { mark:0, anastasia:1, shared:2 };
+  function buildTree(filter){
+    loadState();
+    var host = $("tree");
+    host.innerHTML = "";
+    var f = (filter || "").toLowerCase();
+    var roots = buildModel(files);
+
+    var rank = { mark:0, anastasia:1, shared:2 };
+    var owners = Object.keys(roots).sort(function(a,b){
       var ra = (a in rank) ? rank[a] : 9, rb = (b in rank) ? rank[b] : 9;
       return ra - rb || a.localeCompare(b);
     });
-
     if (owners.length === 0){
-      tree.innerHTML = '<div style="padding:18px 14px;color:var(--ink-3);'
-        + 'font-family:var(--mono);font-size:12.5px">No paths match.</div>';
+      host.innerHTML = '<div class="treemsg">The store is empty.</div>';
       return;
     }
 
-    owners.forEach(function(owner){
-      var items = groups[owner].sort(function(a,b){ return a.path.localeCompare(b.path); });
-      var grp = document.createElement("div");
-      grp.className = "grp";
+    function matches(p){ return !f || p.toLowerCase().indexOf(f) !== -1; }
+    function subtreeHasMatch(node){
+      if (node.type === "file") return matches(node.path);
+      return orderedKeys(node.children).some(function(k){ return subtreeHasMatch(node.children[k]); });
+    }
 
-      var head = document.createElement("div");
-      head.className = "ghead";
-      head.innerHTML = '<span class="tab" style="background:' + ownerColor(owner) + '"></span>'
-        + '<span>' + owner + '</span>'
-        + '<span style="color:var(--ink-3);text-transform:none;letter-spacing:0">·&nbsp;'
-        + items.length + '</span>'
-        + '<span class="caret">▾</span>';
-      head.onclick = function(){ grp.classList.toggle("closed"); };
-      grp.appendChild(head);
+    var frag = document.createDocumentFragment();
 
-      var body = document.createElement("div");
-      body.className = "gbody";
-      items.forEach(function(it){
-        var row = document.createElement("div");
-        row.className = "row" + (selected === it.path ? " sel" : "");
-        row.dataset.path = it.path;
-        // show the path below the owner, name emphasised
-        var rest = it.path.split("/").slice(
-          (it.path.split("/")[0] === "documents") ? 2 : 1
-        ).join("/");
-        row.innerHTML =
-          '<span style="flex:1 1 auto;min-width:0">'
-          + '<span class="name">' + esc(baseName(it.path)) + '</span>'
-          + '<span class="path" title="' + esc(it.path) + '">' + esc(rest) + '</span>'
-          + '</span>'
-          + '<span class="meta">' + ago(it.updated_at) + '</span>';
-        row.onclick = function(){ openDoc(it.path); };
-        body.appendChild(row);
-      });
-      grp.appendChild(body);
-      tree.appendChild(grp);
-    });
+    function rowEl(cfg){
+      var el = document.createElement("div");
+      el.className = "node " + cfg.type + (cfg.closed ? " closed" : "")
+        + (cfg.sel ? " sel" : "") + (cfg.hit ? " hit" : "");
+      el.style.setProperty("--d", cfg.depth);
+      el.innerHTML = cfg.html;
+      return el;
+    }
+
+    function walk(node, depth, key){
+      if (node.type === "file"){
+        var sel = (selected === node.path);
+        var hit = f && matches(node.path);
+        var el = rowEl({ type:"file", depth:depth, sel:sel, hit:hit, closed:false,
+          html:'<span class="car leaf">•</span>'
+            + '<span class="ic">'+ (/\.md$/.test(node.name) ? "" : "◦") +'</span>'
+            + '<span class="fname" title="'+esc(node.path)+'">'+esc(node.name)+'</span>'
+            + '<span class="meta">'+ago(node.updated_at)+'</span>' });
+        el.onclick = function(){ openDoc(node.path); };
+        el.dataset.path = node.path;
+        frag.appendChild(el);
+        return;
+      }
+
+      var owner = (node.type === "owner");
+      var open = isOpen(key, owner);
+      var spring = f && subtreeHasMatch(node);   // filter springs a branch open, without persisting
+      var show = open || spring;
+
+      var el;
+      if (owner){
+        el = rowEl({ type:"owner", depth:0, closed:!show,
+          html:'<span class="car">▾</span>'
+            + '<span class="tab" style="background:'+ownerColor(node.name)+'"></span>'
+            + '<span class="fname">'+esc(node.name)+'</span>'
+            + '<span class="ct">· '+node.count+'</span>' });
+      } else {
+        var hitDir = f && node.name.toLowerCase().indexOf(f) !== -1;
+        el = rowEl({ type:"dir", depth:depth, closed:!show, hit:hitDir,
+          html:'<span class="car">▾</span>'
+            + '<span class="fname">'+esc(node.name)+'</span>' });
+      }
+      el.onclick = function(){
+        openState[key] = !isOpen(key, owner);   // an explicit toggle persists
+        saveState();
+        buildTree($("filter").value);
+      };
+      frag.appendChild(el);
+
+      if (show){
+        orderedKeys(node.children).forEach(function(k){
+          walk(node.children[k], depth+1, key + "/" + k);
+        });
+      }
+    }
+
+    owners.forEach(function(o){ walk(roots[o], 0, o); });
+    host.appendChild(frag);
   }
 
   function esc(s){ return (s||"").replace(/[&<>"]/g, function(c){
@@ -373,8 +463,8 @@
   // ------------------------------------------------------------------ read
   function openDoc(path){
     selected = path;
-    // reflect selection
-    Array.prototype.forEach.call(document.querySelectorAll(".row"), function(r){
+    // reflect selection across the file rows
+    Array.prototype.forEach.call(document.querySelectorAll(".node.file"), function(r){
       r.classList.toggle("sel", r.dataset.path === path);
     });
     if (window.innerWidth <= 760) $("rail").classList.remove("open");
