@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>The DocStore Reader</title>
+<style>
+  /* ---- palette: slate & ink on paper. owner tabs carry the one accent. ---- */
+  :root{
+    --paper:#fbfaf7;      /* reading surface */
+    --panel:#f3f1ec;      /* tree rail */
+    --edge:#e4e0d7;       /* hairlines */
+    --edge-2:#d3cec2;
+    --ink:#23211c;        /* primary text */
+    --ink-2:#5c584e;      /* secondary */
+    --ink-3:#8a857a;      /* faint / meta */
+    --link:#3a5a8c;       /* reading links */
+    --sel:#e8ecf3;        /* selected row */
+    --mark:#3a5a8c;       /* owner: mark  — slate blue */
+    --anastasia:#7a5a86;  /* owner: anastasia — muted plum */
+    --shared:#5a7a5e;     /* owner: shared — sage */
+    --other:#8a857a;      /* any other top-level */
+    --code-bg:#efece5;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --rail-w:340px;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --paper:#1a1917; --panel:#211f1c; --edge:#302d28; --edge-2:#3d3a34;
+      --ink:#e7e3d9; --ink-2:#b3aea1; --ink-3:#847f74;
+      --link:#8fb0e0; --sel:#2a2e37;
+      --mark:#8fb0e0; --anastasia:#c39fd0; --shared:#95c09a; --other:#a49e92;
+      --code-bg:#26241f;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--paper); color:var(--ink);
+    font-family:var(--sans); font-size:16px; line-height:1.55;
+    -webkit-text-size-adjust:100%;
+  }
+
+  /* ---------------------------------------------------------------- gate */
+  #gate{
+    position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+    background:var(--paper); z-index:40; padding:24px;
+  }
+  #gate .box{ width:100%; max-width:420px; }
+  #gate h1{
+    font-family:var(--serif); font-weight:600; font-size:26px; letter-spacing:-.01em;
+    margin:0 0 6px;
+  }
+  #gate p{ color:var(--ink-2); margin:0 0 20px; font-size:14.5px; }
+  #gate label{ display:block; font-size:12.5px; color:var(--ink-3); margin:0 0 6px;
+    text-transform:uppercase; letter-spacing:.08em; }
+  #gate input{
+    width:100%; font-family:var(--mono); font-size:14px; color:var(--ink);
+    background:var(--panel); border:1px solid var(--edge-2); border-radius:8px;
+    padding:11px 12px; outline:none;
+  }
+  #gate input:focus{ border-color:var(--link); }
+  #gate button{
+    margin-top:14px; width:100%; font-family:var(--sans); font-size:15px; font-weight:500;
+    color:var(--paper); background:var(--ink); border:0; border-radius:8px;
+    padding:11px 12px; cursor:pointer;
+  }
+  #gate button:hover{ opacity:.9 }
+  #gate .err{ color:#a3402d; font-size:13.5px; margin-top:12px; min-height:1.2em; }
+  @media (prefers-color-scheme:dark){ #gate .err{ color:#e0876f } }
+
+  /* --------------------------------------------------------------- shell */
+  #shell{ display:none; height:100%; }
+  #shell.on{ display:grid; grid-template-columns:var(--rail-w) 1fr; }
+
+  /* ----------------------------------------------------------------- rail */
+  #rail{
+    background:var(--panel); border-right:1px solid var(--edge);
+    display:flex; flex-direction:column; min-height:0;
+  }
+  #railhead{
+    padding:16px 18px 12px; border-bottom:1px solid var(--edge); flex:0 0 auto;
+  }
+  #railhead .title{
+    font-family:var(--serif); font-size:18px; font-weight:600; letter-spacing:-.01em;
+    display:flex; align-items:baseline; gap:8px;
+  }
+  #railhead .who{
+    font-family:var(--mono); font-size:11px; color:var(--ink-3);
+    border:1px solid var(--edge-2); border-radius:5px; padding:1px 6px;
+  }
+  #filter{
+    width:100%; margin-top:12px; font-family:var(--mono); font-size:13px; color:var(--ink);
+    background:var(--paper); border:1px solid var(--edge-2); border-radius:7px;
+    padding:8px 10px; outline:none;
+  }
+  #filter:focus{ border-color:var(--link) }
+  #tree{ overflow:auto; padding:8px 8px 24px; flex:1 1 auto; -webkit-overflow-scrolling:touch; }
+
+  .grp{ margin:8px 6px 2px; }
+  .grp > .ghead{
+    display:flex; align-items:center; gap:8px; padding:6px 8px;
+    font-family:var(--mono); font-size:11.5px; letter-spacing:.06em; text-transform:uppercase;
+    color:var(--ink-2); cursor:pointer; user-select:none; border-radius:6px;
+  }
+  .grp > .ghead:hover{ background:var(--sel) }
+  .grp .tab{ width:9px; height:9px; border-radius:3px; flex:0 0 auto; }
+  .grp .caret{ margin-left:auto; color:var(--ink-3); font-size:11px; transition:transform .12s; }
+  .grp.closed .caret{ transform:rotate(-90deg) }
+  .grp.closed .gbody{ display:none }
+
+  .row{
+    display:flex; align-items:baseline; gap:8px; padding:5px 8px 5px 24px;
+    border-radius:6px; cursor:pointer; color:var(--ink);
+  }
+  .row:hover{ background:var(--sel) }
+  .row.sel{ background:var(--sel); }
+  .row.sel .name{ font-weight:600 }
+  .row .path{
+    font-family:var(--mono); font-size:12.5px; color:var(--ink-2);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; direction:rtl; text-align:left;
+  }
+  .row .name{ display:block }
+  .row .meta{ font-family:var(--mono); font-size:10.5px; color:var(--ink-3); flex:0 0 auto; }
+  .depth{ padding-left:calc(24px + var(--dd,0px)); }
+
+  /* --------------------------------------------------------------- reading */
+  #read{ overflow:auto; min-height:0; -webkit-overflow-scrolling:touch; }
+  #crumbs{
+    position:sticky; top:0; background:var(--paper); z-index:5;
+    border-bottom:1px solid var(--edge); padding:12px 28px;
+    display:flex; align-items:center; gap:10px; min-height:46px;
+  }
+  #crumbs .cpath{ font-family:var(--mono); font-size:12.5px; color:var(--ink-2);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #crumbs .cver{ margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--ink-3);
+    flex:0 0 auto; }
+  #menubtn{ display:none; }
+
+  #doc{ max-width:760px; margin:0 auto; padding:34px 28px 96px; }
+  #doc.empty{ display:flex; align-items:center; justify-content:center; height:70vh; }
+  #doc .placeholder{ color:var(--ink-3); font-family:var(--serif); font-size:19px; text-align:center; }
+
+  /* rendered markdown — reading room */
+  .md{ font-family:var(--serif); font-size:18px; line-height:1.7; color:var(--ink); }
+  .md h1,.md h2,.md h3,.md h4{ font-family:var(--sans); line-height:1.25; letter-spacing:-.01em;
+    color:var(--ink); margin:1.6em 0 .5em; font-weight:600; }
+  .md h1{ font-size:27px; margin-top:0 } .md h2{ font-size:22px } .md h3{ font-size:18.5px }
+  .md h4{ font-size:16px; color:var(--ink-2) }
+  .md p{ margin:0 0 1em } .md ul,.md ol{ margin:0 0 1em; padding-left:1.4em }
+  .md li{ margin:.25em 0 } .md li > ul,.md li > ol{ margin:.25em 0 }
+  .md a{ color:var(--link); text-decoration:none; border-bottom:1px solid var(--edge-2) }
+  .md a:hover{ border-bottom-color:var(--link) }
+  .md code{ font-family:var(--mono); font-size:.82em; background:var(--code-bg);
+    padding:1.5px 5px; border-radius:4px; }
+  .md pre{ background:var(--code-bg); border:1px solid var(--edge); border-radius:8px;
+    padding:14px 16px; overflow:auto; margin:0 0 1em; }
+  .md pre code{ background:none; padding:0; font-size:13px; line-height:1.5; }
+  .md blockquote{ margin:0 0 1em; padding:2px 0 2px 16px; border-left:3px solid var(--edge-2);
+    color:var(--ink-2); }
+  .md hr{ border:0; border-top:1px solid var(--edge); margin:1.8em 0 }
+  .md table{ border-collapse:collapse; width:100%; margin:0 0 1em; font-family:var(--sans); font-size:14.5px }
+  .md th,.md td{ border:1px solid var(--edge); padding:7px 10px; text-align:left; vertical-align:top }
+  .md th{ background:var(--panel); font-weight:600 }
+  .md img{ max-width:100%; border-radius:8px }
+  .md .fm{ font-family:var(--mono); font-size:12.5px; color:var(--ink-3);
+    background:var(--panel); border:1px solid var(--edge); border-radius:8px;
+    padding:10px 12px; margin:0 0 1.4em; white-space:pre-wrap; }
+
+  #status{ padding:34px 28px; color:var(--ink-3); font-family:var(--mono); font-size:13px; }
+  #status.err{ color:#a3402d } @media (prefers-color-scheme:dark){ #status.err{ color:#e0876f } }
+  .spin{ display:inline-block; width:12px; height:12px; border:2px solid var(--edge-2);
+    border-top-color:var(--ink-2); border-radius:50%; animation:sp .7s linear infinite;
+    vertical-align:-1px; margin-right:8px; }
+  @keyframes sp{ to{ transform:rotate(360deg) } }
+
+  /* ------------------------------------------------------------- mobile */
+  @media (max-width:760px){
+    :root{ --rail-w:100%; }
+    #shell.on{ grid-template-columns:1fr; }
+    #rail{ position:fixed; inset:0; z-index:20; transform:translateX(-100%);
+      transition:transform .2s ease; border-right:0; }
+    #rail.open{ transform:none; box-shadow:0 0 0 100vmax rgba(0,0,0,.28); }
+    #read{ grid-column:1 } 
+    #menubtn{ display:inline-flex; align-items:center; justify-content:center;
+      width:30px; height:30px; border:1px solid var(--edge-2); border-radius:7px;
+      background:var(--panel); color:var(--ink); cursor:pointer; flex:0 0 auto;
+      font-size:15px; line-height:1; }
+    #doc{ padding:24px 20px 96px } .md{ font-size:17px }
+    #crumbs{ padding:10px 16px }
+  }
+</style>
+</head>
+<body>
+
+<div id="gate">
+  <div class="box">
+    <h1>The DocStore Reader</h1>
+    <p>Read-only view of the store. Enter your connector secret to open the tree.</p>
+    <label for="secret">Connector secret</label>
+    <input id="secret" type="password" autocomplete="off" spellcheck="false" placeholder="the segment from your connector URL">
+    <button id="enter">Open the store</button>
+    <div class="err" id="gate-err"></div>
+  </div>
+</div>
+
+<div id="shell">
+  <aside id="rail">
+    <div id="railhead">
+      <div class="title">The store <span class="who" id="who"></span></div>
+      <input id="filter" type="text" placeholder="filter by path…" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="tree"></div>
+  </aside>
+  <main id="read">
+    <div id="crumbs">
+      <button id="menubtn" aria-label="Show the tree">☰</button>
+      <span class="cpath" id="cpath">Nothing open</span>
+      <span class="cver" id="cver"></span>
+    </div>
+    <div id="doc" class="empty"><div class="placeholder">Pick a document from the tree.</div></div>
+  </main>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.11/purify.min.js"></script>
+<script>
+(function(){
+  "use strict";
+
+  var BASE = "https://vjkuksmwycnklkfpngtq.supabase.co/functions/v1/docstore";
+
+  var secret = "";
+  var files = [];        // [{path,size,updated_at}]
+  var selected = null;
+
+  var $ = function(id){ return document.getElementById(id); };
+
+  function ownerOf(path){
+    // documents/<owner>/...  ->  owner ; anything else -> its first segment
+    var seg = path.split("/");
+    if (seg[0] === "documents" && seg[1]) return seg[1];
+    return seg[0] || "other";
+  }
+  function ownerColor(owner){
+    if (owner === "mark") return "var(--mark)";
+    if (owner === "anastasia") return "var(--anastasia)";
+    if (owner === "shared") return "var(--shared)";
+    return "var(--other)";
+  }
+  function baseName(path){ return path.slice(path.lastIndexOf("/") + 1); }
+  function ago(iso){
+    if (!iso) return "";
+    var d = new Date(iso), now = new Date(), s = (now - d)/1000;
+    if (s < 90) return "just now";
+    if (s < 3600) return Math.round(s/60) + "m";
+    if (s < 86400) return Math.round(s/3600) + "h";
+    if (s < 86400*30) return Math.round(s/86400) + "d";
+    return d.toISOString().slice(0,10);
+  }
+
+  // ------------------------------------------------------------ networking
+  function api(route, qs){
+    var url = BASE + "/" + encodeURIComponent(secret) + "/" + route;
+    if (qs) url += "?" + qs;
+    return fetch(url, { method:"GET" }).then(function(r){
+      return r.json().then(function(j){ return { ok:r.ok, status:r.status, body:j }; });
+    });
+  }
+
+  // ------------------------------------------------------------------ gate
+  function openStore(){
+    var s = $("secret").value.trim();
+    if (!s){ $("gate-err").textContent = "Enter a secret first."; return; }
+    $("gate-err").textContent = "";
+    $("enter").disabled = true; $("enter").textContent = "Opening…";
+    secret = s;
+    api("tree").then(function(res){
+      if (!res.ok){
+        $("enter").disabled = false; $("enter").textContent = "Open the store";
+        $("gate-err").textContent = res.status === 404
+          ? "That secret didn't match. Check the segment from your connector URL."
+          : ("Couldn't open the store (" + res.status + ").");
+        secret = "";
+        return;
+      }
+      files = res.body.files || [];
+      $("who").textContent = res.body.who || "";
+      // keep the secret in the hash so a reload stays open, but never in a query string
+      try { location.hash = "s=" + encodeURIComponent(s); } catch(e){}
+      $("gate").style.display = "none";
+      $("shell").classList.add("on");
+      buildTree("");
+    }).catch(function(){
+      $("enter").disabled = false; $("enter").textContent = "Open the store";
+      $("gate-err").textContent = "Network error reaching the store.";
+      secret = "";
+    });
+  }
+
+  // ------------------------------------------------------------------ tree
+  function buildTree(filter){
+    var tree = $("tree");
+    tree.innerHTML = "";
+    var f = (filter || "").toLowerCase();
+
+    // group by owner (top-level organizing fact), then sort paths within
+    var groups = {};
+    files.forEach(function(it){
+      if (f && it.path.toLowerCase().indexOf(f) === -1) return;
+      var o = ownerOf(it.path);
+      (groups[o] = groups[o] || []).push(it);
+    });
+
+    var owners = Object.keys(groups).sort(function(a,b){
+      // mark, anastasia, shared first (household order), then the rest alpha
+      var rank = { mark:0, anastasia:1, shared:2 };
+      var ra = (a in rank) ? rank[a] : 9, rb = (b in rank) ? rank[b] : 9;
+      return ra - rb || a.localeCompare(b);
+    });
+
+    if (owners.length === 0){
+      tree.innerHTML = '<div style="padding:18px 14px;color:var(--ink-3);'
+        + 'font-family:var(--mono);font-size:12.5px">No paths match.</div>';
+      return;
+    }
+
+    owners.forEach(function(owner){
+      var items = groups[owner].sort(function(a,b){ return a.path.localeCompare(b.path); });
+      var grp = document.createElement("div");
+      grp.className = "grp";
+
+      var head = document.createElement("div");
+      head.className = "ghead";
+      head.innerHTML = '<span class="tab" style="background:' + ownerColor(owner) + '"></span>'
+        + '<span>' + owner + '</span>'
+        + '<span style="color:var(--ink-3);text-transform:none;letter-spacing:0">·&nbsp;'
+        + items.length + '</span>'
+        + '<span class="caret">▾</span>';
+      head.onclick = function(){ grp.classList.toggle("closed"); };
+      grp.appendChild(head);
+
+      var body = document.createElement("div");
+      body.className = "gbody";
+      items.forEach(function(it){
+        var row = document.createElement("div");
+        row.className = "row" + (selected === it.path ? " sel" : "");
+        row.dataset.path = it.path;
+        // show the path below the owner, name emphasised
+        var rest = it.path.split("/").slice(
+          (it.path.split("/")[0] === "documents") ? 2 : 1
+        ).join("/");
+        row.innerHTML =
+          '<span style="flex:1 1 auto;min-width:0">'
+          + '<span class="name">' + esc(baseName(it.path)) + '</span>'
+          + '<span class="path" title="' + esc(it.path) + '">' + esc(rest) + '</span>'
+          + '</span>'
+          + '<span class="meta">' + ago(it.updated_at) + '</span>';
+        row.onclick = function(){ openDoc(it.path); };
+        body.appendChild(row);
+      });
+      grp.appendChild(body);
+      tree.appendChild(grp);
+    });
+  }
+
+  function esc(s){ return (s||"").replace(/[&<>"]/g, function(c){
+    return { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]; }); }
+
+  // ------------------------------------------------------------------ read
+  function openDoc(path){
+    selected = path;
+    // reflect selection
+    Array.prototype.forEach.call(document.querySelectorAll(".row"), function(r){
+      r.classList.toggle("sel", r.dataset.path === path);
+    });
+    if (window.innerWidth <= 760) $("rail").classList.remove("open");
+
+    $("cpath").textContent = path;
+    $("cver").textContent = "";
+    var doc = $("doc");
+    doc.className = "";
+    doc.innerHTML = '<div id="status"><span class="spin"></span>Loading…</div>';
+
+    api("file", "path=" + encodeURIComponent(path)).then(function(res){
+      if (!res.ok){
+        doc.innerHTML = '<div id="status" class="err">Could not open this document ('
+          + res.status + '): ' + esc((res.body && res.body.error) || "") + '</div>';
+        return;
+      }
+      $("cver").textContent = res.body.version ? ("v·" + String(res.body.version).slice(0,8)) : "";
+      render(path, res.body.content || "");
+    }).catch(function(){
+      doc.innerHTML = '<div id="status" class="err">Network error loading the document.</div>';
+    });
+  }
+
+  function splitFrontmatter(text){
+    // ---\n ... \n--- at the very top => render as a quiet metadata block
+    if (text.slice(0,4) !== "---\n") return { fm:null, body:text };
+    var end = text.indexOf("\n---", 3);
+    if (end === -1) return { fm:null, body:text };
+    var fm = text.slice(4, end).trim();
+    var rest = text.slice(end + 4).replace(/^\s*\n/, "");
+    return { fm:fm, body:rest };
+  }
+
+  function render(path, text){
+    var doc = $("doc");
+    var lower = path.toLowerCase();
+    // markdown & mermaid-as-text render as markdown; other types show as a code block
+    var isMd = /\.md$/.test(lower);
+    var parts = splitFrontmatter(text);
+    var html = "";
+    if (parts.fm) html += '<div class="fm">' + esc(parts.fm) + '</div>';
+
+    if (isMd){
+      var raw = marked.parse(parts.body, { mangle:false, headerIds:false });
+      html += DOMPurify.sanitize(raw);
+    } else {
+      html += '<pre><code>' + esc(text) + '</code></pre>';
+    }
+    doc.innerHTML = '<article class="md">' + html + '</article>';
+    $("read").scrollTop = 0;
+  }
+
+  // --------------------------------------------------------------- filter
+  var ft = null;
+  function onFilter(){
+    clearTimeout(ft);
+    ft = setTimeout(function(){ buildTree($("filter").value); }, 120);
+  }
+
+  // ----------------------------------------------------------------- wire
+  $("enter").onclick = openStore;
+  $("secret").addEventListener("keydown", function(e){ if (e.key === "Enter") openStore(); });
+  $("filter").addEventListener("input", onFilter);
+  $("menubtn").onclick = function(){ $("rail").classList.toggle("open"); };
+
+  // if a secret is already in the hash (bookmarked/reloaded), use it
+  (function(){
+    var m = /(?:^|[#&])s=([^&]+)/.exec(location.hash || "");
+    if (m){
+      try { $("secret").value = decodeURIComponent(m[1]); } catch(e){}
+      openStore();
+    } else {
+      $("secret").focus();
+    }
+  })();
+})();
+</script>
+</body>
+</html>
