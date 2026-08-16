@@ -92,12 +92,27 @@
     font-family:var(--mono); font-size:11px; color:var(--ink-3);
     border:1px solid var(--edge-2); border-radius:5px; padding:1px 6px;
   }
+  #railhead .rver{
+    font-family:var(--mono); font-size:11px; color:var(--ink-3); margin-left:2px;
+  }
+  /* filter + sort share one row; sort sits right, over the recency column */
+  #railctl{ display:flex; align-items:center; gap:8px; margin-top:12px; }
   #filter{
-    width:100%; margin-top:12px; font-family:var(--mono); font-size:13px; color:var(--ink);
+    flex:1 1 auto; min-width:0;
+    font-family:var(--mono); font-size:13px; color:var(--ink);
     background:var(--paper); border:1px solid var(--edge-2); border-radius:7px;
     padding:8px 10px; outline:none;
   }
   #filter:focus{ border-color:var(--link) }
+  #sortsel{
+    flex:0 0 auto; cursor:pointer; user-select:none;
+    font-family:var(--mono); font-size:10.5px; letter-spacing:.03em;
+    color:var(--ink-2); background:var(--paper);
+    border:1px solid var(--edge-2); border-radius:7px; padding:8px 9px;
+    white-space:nowrap;
+  }
+  #sortsel:hover{ border-color:var(--link); color:var(--ink) }
+  #sortsel .lbl{ color:var(--ink-3) }
   #tree{ overflow:auto; padding:8px 6px 24px; flex:1 1 auto; -webkit-overflow-scrolling:touch; }
 
   /* every node (folder or file) is a row; depth sets the indent via --d */
@@ -180,6 +195,51 @@
     background:var(--panel); border:1px solid var(--edge); border-radius:8px;
     padding:10px 12px; margin:0 0 1.4em; white-space:pre-wrap; }
 
+  /* ---------------------------------------------------- foldable outline
+     A fold control sits in a left gutter on every heading and every list
+     item that has children. The number (Reader-generated from nesting) sits
+     with it. Content stays clean markdown in the file; all of this is added
+     to the rendered DOM only. Default is fully unfolded; nothing persists. */
+  .md .fold{
+    position:relative;
+    padding-left:2.6em;         /* room for the gutter control + number */
+  }
+  .md .fold > .foldctl{
+    position:absolute; left:0; top:.15em;
+    display:inline-flex; gap:1px; align-items:center;
+    font-family:var(--mono); font-size:11px; line-height:1;
+    user-select:none;
+  }
+  .md .fold > .foldctl .pm{
+    cursor:pointer; width:1.15em; text-align:center; color:var(--ink-2);
+    border:1px solid var(--edge-2); border-radius:3px; padding:1px 0;
+  }
+  .md .fold > .foldctl .pm:hover{ border-color:var(--link); color:var(--ink) }
+  .md .fold > .foldctl .pm.off{
+    color:var(--edge-2); border-color:var(--edge); cursor:default;
+  }
+  .md .fold > .foldctl .pm.off:hover{ border-color:var(--edge); color:var(--edge-2) }
+  .md .fold > .onum{
+    position:absolute; left:2.0em; top:.15em;   /* overlaps toward text; tuned below per-depth */
+  }
+  /* the generated outline number, styled like the version display: mono, faint */
+  .md .onum{
+    font-family:var(--mono); font-size:.7em; color:var(--ink-3);
+    white-space:nowrap;
+  }
+  /* heading folds: the number/gutter align to the heading baseline */
+  .md h1.fold,.md h2.fold,.md h3.fold,.md h4.fold{ padding-left:2.6em; }
+  .md h1.fold > .foldctl,.md h2.fold > .foldctl,
+  .md h3.fold > .foldctl,.md h4.fold > .foldctl{ top:.35em; }
+  /* collapsed: hide the subtree this node owns */
+  .md .fold.collapsed > .foldbody{ display:none; }
+  /* list items carry an inline number chip before their text */
+  .md li.fold > .onum, .md li.leafnum > .onum{
+    position:static; margin-right:.5em; left:auto; top:auto;
+  }
+  .md li.leafnum{ padding-left:2.6em; position:relative; }
+  .md li.leafnum > .onum{ position:absolute; left:2.0em; top:.15em; }
+
   #status{ padding:34px 28px; color:var(--ink-3); font-family:var(--mono); font-size:13px; }
   #status.err{ color:#a3402d } @media (prefers-color-scheme:dark){ #status.err{ color:#e0876f } }
   .spin{ display:inline-block; width:12px; height:12px; border:2px solid var(--edge-2);
@@ -220,8 +280,11 @@
 <div id="shell">
   <aside id="rail">
     <div id="railhead">
-      <div class="title">The store <span class="who" id="who"></span></div>
-      <input id="filter" type="text" placeholder="filter by path…" autocomplete="off" spellcheck="false">
+      <div class="title">DocStore <span class="rver" id="rver"></span> <span class="who" id="who"></span></div>
+      <div id="railctl">
+        <input id="filter" type="text" placeholder="filter by path…" autocomplete="off" spellcheck="false">
+        <div id="sortsel" title="Toggle file sort order"><span class="lbl">sort:</span> <span id="sortval">recent</span></div>
+      </div>
     </div>
     <div id="tree"></div>
   </aside>
@@ -241,11 +304,16 @@
 (function(){
   "use strict";
 
+  var READER_VERSION = "v0.2.0";
   var BASE = "https://vjkuksmwycnklkfpngtq.supabase.co/functions/v1/docstore";
 
   var secret = "";
   var files = [];        // [{path,size,updated_at}]
   var selected = null;
+  // file sort within a directory: "recent" (updated_at desc) or "alpha".
+  // Directories are ALWAYS alphabetical and never move — only files reorder.
+  // Default: recent. Not persisted; a session choice.
+  var sortMode = "recent";
 
   var $ = function(id){ return document.getElementById(id); };
 
@@ -363,12 +431,23 @@
     });
     return roots;
   }
-  // dirs before files, each alpha
+  // Directories ALWAYS come first, alphabetical, and never reorder on sort
+  // change. Files reorder by sortMode: "alpha" (name) or "recent" (updated_at
+  // desc — with rename counted as an edit, so updated_at is the intended key).
   function orderedKeys(children){
     return Object.keys(children).sort(function(a,b){
-      var da = (children[a].type === "dir") ? 0 : 1;
-      var db = (children[b].type === "dir") ? 0 : 1;
-      return da - db || a.localeCompare(b);
+      var ca = children[a], cb = children[b];
+      var da = (ca.type === "dir") ? 0 : 1;
+      var db = (cb.type === "dir") ? 0 : 1;
+      if (da !== db) return da - db;              // dirs before files, always
+      if (da === 0) return a.localeCompare(b);    // dirs: always alphabetical
+      // files:
+      if (sortMode === "recent"){
+        var ta = ca.updated_at || "", tb = cb.updated_at || "";
+        if (ta !== tb) return ta < tb ? 1 : -1;   // most-recent first
+        return a.localeCompare(b);                // tie-break by name
+      }
+      return a.localeCompare(b);                  // alpha
     });
   }
 
@@ -514,7 +593,169 @@
       html += '<pre><code>' + esc(text) + '</code></pre>';
     }
     doc.innerHTML = '<article class="md">' + html + '</article>';
+    if (isMd) foldify(doc.querySelector(".md"));
     $("read").scrollTop = 0;
+  }
+
+  // ---------------------------------------------------- foldable outline
+  //
+  // Turns the rendered markdown into a navigable, ranked, foldable outline —
+  // the tool Mark reaches for constantly: a complex ranking of nested
+  // priorities that must be both overviewed and drilled into.
+  //
+  // Structure it builds from the flat rendered HTML:
+  //   - HEADINGS define sections. A heading owns everything up to the next
+  //     heading of equal-or-higher level. Section header is the top level.
+  //   - Nested LISTS: a list item with a child <ul>/<ol> is a foldable node.
+  //
+  // Each foldable node gets a left-gutter +/- control and a Reader-generated
+  // outline number. The +/- is state-aware: fully expanded -> "+" inactive,
+  // "-" live; collapsed -> "-" inactive, "+" live.
+  //
+  // Numbering follows the legal-outline register but ENTERS AT ARABIC for the
+  // documents this serves (priorities/actions live at the numeric level, not
+  // up in roman/alpha title-land): 1. a. (1) (a) ... . Depth is also carried
+  // by indentation; the number is the citable/readable marker.
+  //
+  // Default: FULLY UNFOLDED. Nothing persists — every open starts fully open,
+  // because document content must never open partially hidden.
+  // Read-only: fold/unfold to navigate; no editing.
+
+  // label for a given depth (0-based) and 1-based index among siblings.
+  // Sequence entering at arabic: 1 . a . (1) . (a) . then repeat parenthetical
+  // deepenings. Gets silly deep, still usable — chosen over roman, which is
+  // reserved (in Mark's register) for legislative titles, not actions.
+  function outlineLabel(depth, idx){
+    // depth 0: 1 2 3   depth 1: a b c   depth 2: (1)(2)   depth 3:(a)(b)
+    // depth 4: 1 2 ... (cycle repeats with no bracket change past 3; still legible)
+    var mod = depth % 4;
+    if (mod === 0) return idx + ".";
+    if (mod === 1) return alpha(idx) + ".";
+    if (mod === 2) return "(" + idx + ")";
+    return "(" + alpha(idx) + ")";
+  }
+  function alpha(n){ // 1->a, 26->z, 27->aa
+    var s = "";
+    while (n > 0){ var r = (n - 1) % 26; s = String.fromCharCode(97 + r) + s; n = Math.floor((n - 1)/26); }
+    return s;
+  }
+
+  function mkCtl(){
+    var c = document.createElement("span");
+    c.className = "foldctl";
+    var minus = document.createElement("span");
+    minus.className = "pm minus"; minus.textContent = "−";
+    var plus = document.createElement("span");
+    plus.className = "pm plus off"; plus.textContent = "+";  // start expanded: + inactive
+    c.appendChild(plus); c.appendChild(minus);
+    return c;
+  }
+  function mkNum(label){
+    var n = document.createElement("span");
+    n.className = "onum"; n.textContent = label;
+    return n;
+  }
+  // wire a control to collapse/expand a node element that owns a .foldbody
+  function wireCtl(node){
+    var ctl = node.querySelector(":scope > .foldctl");
+    if (!ctl) return;
+    var plus = ctl.querySelector(".plus"), minus = ctl.querySelector(".minus");
+    function setState(collapsed){
+      node.classList.toggle("collapsed", collapsed);
+      plus.classList.toggle("off", !collapsed);   // expanded -> + off
+      minus.classList.toggle("off", collapsed);   // collapsed -> - off
+    }
+    plus.onclick = function(){ if (node.classList.contains("collapsed")) setState(false); };
+    minus.onclick = function(){ if (!node.classList.contains("collapsed")) setState(true); };
+  }
+
+  // ---- list folding: wrap each parent <li>'s child list in a .foldbody ----
+  function foldLists(root){
+    var lists = root.querySelectorAll("ul, ol");
+    Array.prototype.forEach.call(lists, function(list){
+      // number the immediate children at this list's depth
+      var depth = listDepth(list, root);
+      var idx = 0;
+      Array.prototype.forEach.call(list.children, function(li){
+        if (li.tagName !== "LI") return;
+        idx++;
+        var childList = directChildList(li);
+        var num = mkNum(outlineLabel(depth, idx));
+        if (childList){
+          li.classList.add("fold");
+          var ctl = mkCtl();
+          // wrap the child list as the foldbody
+          var body = document.createElement("div");
+          body.className = "foldbody";
+          li.insertBefore(body, childList);
+          body.appendChild(childList);
+          li.insertBefore(num, li.firstChild);
+          li.insertBefore(ctl, li.firstChild);
+          wireCtl(li);
+        } else {
+          li.classList.add("leafnum");
+          li.insertBefore(num, li.firstChild);
+        }
+      });
+    });
+  }
+  function directChildList(li){
+    for (var i=0;i<li.children.length;i++){
+      var c = li.children[i];
+      if (c.tagName === "UL" || c.tagName === "OL") return c;
+    }
+    return null;
+  }
+  // depth of a list = how many ancestor lists it sits inside, within root
+  function listDepth(list, root){
+    var d = 0, p = list.parentNode;
+    while (p && p !== root){
+      if (p.tagName === "UL" || p.tagName === "OL") d++;
+      p = p.parentNode;
+    }
+    return d;
+  }
+
+  // ---- heading folding: each heading owns siblings until next >= heading ----
+  function foldHeadings(root){
+    var kids = Array.prototype.slice.call(root.children);
+    var hLevel = function(el){ var m = /^H([1-6])$/.exec(el.tagName); return m ? +m[1] : 0; };
+    // process from the top; for each heading, gather its body and wrap it
+    for (var i=0;i<kids.length;i++){
+      var el = kids[i];
+      var lvl = hLevel(el);
+      if (!lvl) continue;
+      // gather following siblings until a heading of level <= lvl
+      var body = document.createElement("div");
+      body.className = "foldbody";
+      var j = i + 1, moved = [];
+      while (j < kids.length){
+        var nxt = kids[j];
+        var nl = hLevel(nxt);
+        if (nl && nl <= lvl) break;
+        moved.push(nxt); j++;
+      }
+      if (moved.length === 0) continue;   // nothing to fold under this heading
+      el.classList.add("fold");
+      var ctl = mkCtl();
+      el.insertBefore(ctl, el.firstChild);
+      // place body right after the heading, move gathered nodes into it
+      el.parentNode.insertBefore(body, el.nextSibling);
+      moved.forEach(function(m){ body.appendChild(m); });
+      // the foldbody must be a child of the heading's node for the CSS
+      // ".fold.collapsed > .foldbody" rule — so nest body inside the heading
+      el.appendChild(body);
+      wireCtl(el);
+      // re-read children since DOM changed
+      kids = Array.prototype.slice.call(root.children);
+    }
+  }
+
+  function foldify(root){
+    if (!root) return;
+    // headings first (coarse structure), then lists within the body
+    foldHeadings(root);
+    foldLists(root);
   }
 
   // --------------------------------------------------------------- filter
@@ -524,10 +765,19 @@
     ft = setTimeout(function(){ buildTree($("filter").value); }, 120);
   }
 
+  // ----------------------------------------------------------- sort toggle
+  function toggleSort(){
+    sortMode = (sortMode === "recent") ? "alpha" : "recent";
+    $("sortval").textContent = (sortMode === "recent") ? "recent" : "A–Z";
+    buildTree($("filter").value);
+  }
+
   // ----------------------------------------------------------------- wire
+  $("rver").textContent = READER_VERSION;
   $("enter").onclick = openStore;
   $("secret").addEventListener("keydown", function(e){ if (e.key === "Enter") openStore(); });
   $("filter").addEventListener("input", onFilter);
+  $("sortsel").onclick = toggleSort;
   $("menubtn").onclick = function(){ $("rail").classList.toggle("open"); };
 
   // if a secret is already in the hash (bookmarked/reloaded), use it
