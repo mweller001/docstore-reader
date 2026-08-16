@@ -195,50 +195,64 @@
     background:var(--panel); border:1px solid var(--edge); border-radius:8px;
     padding:10px 12px; margin:0 0 1.4em; white-space:pre-wrap; }
 
-  /* ---------------------------------------------------- foldable outline
-     A fold control sits in a left gutter on every heading and every list
-     item that has children. The number (Reader-generated from nesting) sits
-     with it. Content stays clean markdown in the file; all of this is added
-     to the rendered DOM only. Default is fully unfolded; nothing persists. */
-  .md .fold{
+  /* ============================================== widgets: outline ======
+     The outline is the first "widget" — a fenced region the reader renders
+     as a navigable, ranked, foldable outline. Only fenced regions become
+     outlines; the title and prose of a document are untouched. The box is
+     the outline widget's own presentation (other widget types may not box).
+     All fold controls / numbers are added to the DOM only — the file stays
+     clean markdown. Default fully unfolded; nothing persists. */
+
+  /* the box: visually declares "this region is an outline" */
+  .md .widget-outline{
+    border:1px solid var(--edge-2); border-radius:10px;
+    background:var(--panel);
+    padding:14px 18px 8px; margin:0 0 1.4em;
     position:relative;
-    padding-left:2.6em;         /* room for the gutter control + number */
   }
+  /* the region's own heading (its title) reads as a label, not a doc heading */
+  .md .widget-outline > h1:first-child,
+  .md .widget-outline > h2:first-child,
+  .md .widget-outline > h3:first-child,
+  .md .widget-outline > h4:first-child{ margin-top:0; }
+
+  /* a foldable node: a heading-with-body, or a list item with a child list */
+  .md .fold{ position:relative; padding-left:2.4em; }
   .md .fold > .foldctl{
-    position:absolute; left:0; top:.15em;
-    display:inline-flex; gap:1px; align-items:center;
-    font-family:var(--mono); font-size:11px; line-height:1;
-    user-select:none;
+    position:absolute; left:0; top:.2em;
+    display:inline-flex; gap:2px; align-items:center;
+    line-height:1; user-select:none;
   }
   .md .fold > .foldctl .pm{
-    cursor:pointer; width:1.15em; text-align:center; color:var(--ink-2);
-    border:1px solid var(--edge-2); border-radius:3px; padding:1px 0;
+    cursor:pointer; width:16px; height:16px; text-align:center;
+    font-family:var(--mono); font-size:12px; line-height:14px;
+    color:var(--ink-2); background:var(--paper);
+    border:1px solid var(--edge-2); border-radius:3px;
   }
-  .md .fold > .foldctl .pm:hover{ border-color:var(--link); color:var(--ink) }
-  .md .fold > .foldctl .pm.off{
-    color:var(--edge-2); border-color:var(--edge); cursor:default;
-  }
-  .md .fold > .foldctl .pm.off:hover{ border-color:var(--edge); color:var(--edge-2) }
-  .md .fold > .onum{
-    position:absolute; left:2.0em; top:.15em;   /* overlaps toward text; tuned below per-depth */
-  }
-  /* the generated outline number, styled like the version display: mono, faint */
-  .md .onum{
-    font-family:var(--mono); font-size:.7em; color:var(--ink-3);
+  .md .fold > .foldctl .pm:hover{ border-color:var(--link); color:var(--ink); }
+  .md .fold > .foldctl .pm.off{ color:var(--edge-2); border-color:var(--edge); cursor:default; }
+  .md .fold > .foldctl .pm.off:hover{ border-color:var(--edge); color:var(--edge-2); }
+
+  /* generated outline number — FIXED size (rem, not em) so it does not
+     compound against heading vs body context; consistent at every depth */
+  .md .widget-outline .onum{
+    font-family:var(--mono); font-size:0.72rem; color:var(--ink-3);
     white-space:nowrap;
   }
-  /* heading folds: the number/gutter align to the heading baseline */
-  .md h1.fold,.md h2.fold,.md h3.fold,.md h4.fold{ padding-left:2.6em; }
-  .md h1.fold > .foldctl,.md h2.fold > .foldctl,
-  .md h3.fold > .foldctl,.md h4.fold > .foldctl{ top:.35em; }
+
   /* collapsed: hide the subtree this node owns */
   .md .fold.collapsed > .foldbody{ display:none; }
-  /* list items carry an inline number chip before their text */
-  .md li.fold > .onum, .md li.leafnum > .onum{
-    position:static; margin-right:.5em; left:auto; top:auto;
-  }
-  .md li.leafnum{ padding-left:2.6em; position:relative; }
-  .md li.leafnum > .onum{ position:absolute; left:2.0em; top:.15em; }
+
+  /* lists inside an outline: suppress native markers (the number replaces the
+     bullet — no doubling) and carry the number inline before the text */
+  .md .widget-outline ul, .md .widget-outline ol{ list-style:none; padding-left:1.2em; }
+  .md .widget-outline li.fold > .onum,
+  .md .widget-outline li.leafnum > .onum{ margin-right:.5em; }
+  .md .widget-outline li.leafnum{ padding-left:2.4em; position:relative; }
+  .md .widget-outline li.leafnum > .onum{ position:absolute; left:0; top:.05em; }
+  /* heading folds inside a widget: control aligns to the heading baseline */
+  .md .widget-outline h1.fold > .foldctl,.md .widget-outline h2.fold > .foldctl,
+  .md .widget-outline h3.fold > .foldctl,.md .widget-outline h4.fold > .foldctl{ top:.4em; }
 
   #status{ padding:34px 28px; color:var(--ink-3); font-family:var(--mono); font-size:13px; }
   #status.err{ color:#a3402d } @media (prefers-color-scheme:dark){ #status.err{ color:#e0876f } }
@@ -304,7 +318,7 @@
 (function(){
   "use strict";
 
-  var READER_VERSION = "v0.2.0";
+  var READER_VERSION = "v0.2.1";
   var BASE = "https://vjkuksmwycnklkfpngtq.supabase.co/functions/v1/docstore";
 
   var secret = "";
@@ -577,24 +591,112 @@
     return { fm:fm, body:rest };
   }
 
+  function mdToHtml(md){
+    return DOMPurify.sanitize(marked.parse(md, { mangle:false, headerIds:false }));
+  }
+
   function render(path, text){
     var doc = $("doc");
     var lower = path.toLowerCase();
-    // markdown & mermaid-as-text render as markdown; other types show as a code block
     var isMd = /\.md$/.test(lower);
     var parts = splitFrontmatter(text);
     var html = "";
     if (parts.fm) html += '<div class="fm">' + esc(parts.fm) + '</div>';
 
     if (isMd){
-      var raw = marked.parse(parts.body, { mangle:false, headerIds:false });
-      html += DOMPurify.sanitize(raw);
+      // Split the body into plain-markdown segments and widget regions. Only
+      // widget regions get special rendering; everything else — title, prose —
+      // stays ordinary markdown. Widgets are opt-in and fenced, never greedy.
+      var segs = parseWidgets(parts.body);
+      segs.forEach(function(seg){
+        if (seg.type === "widget"){
+          html += renderWidget(seg);
+        } else {
+          html += mdToHtml(seg.text);
+        }
+      });
     } else {
       html += '<pre><code>' + esc(text) + '</code></pre>';
     }
     doc.innerHTML = '<article class="md">' + html + '</article>';
-    if (isMd) foldify(doc.querySelector(".md"));
+    // wire any outline widgets now in the DOM
+    if (isMd){
+      Array.prototype.forEach.call(doc.querySelectorAll(".widget-outline"), function(w){
+        foldify(w);
+      });
+    }
     $("read").scrollTop = 0;
+  }
+
+  // ------------------------------------------------------------- widgets
+  //
+  // A widget is a fenced region of a document that renders as something richer
+  // than plain markdown. This is a CLASS — outline is the first type; others
+  // (e.g. tabs) will follow, each its own renderer with its own presentation
+  // (some boxed, some not; some cueing hidden content, some — a puzzle — not).
+  // The layer here is a neutral dispatcher: find fences, route by type, and
+  // fall back to plain markdown for a type this reader version doesn't know
+  // (so a document using a future widget still reads fine here).
+  //
+  // Fence grammar (HTML comments — invisible in any other renderer, so the
+  // file degrades gracefully to plain markdown everywhere else):
+  //   <!-- widget: <type> [k=v ...] -->  ... content ...  <!-- /widget -->
+  // e.g. <!-- widget: outline level=1 -->
+  //
+  // 'widget' is a working name (renamable — the store makes a rename cheap).
+
+  function parseWidgets(text){
+    var segments = [];
+    var open = /<!--\s*widget:\s*([a-z0-9_-]+)([^>]*?)-->/i;
+    var close = /<!--\s*\/widget\s*-->/i;
+    var pos = 0;
+    while (pos < text.length){
+      var rest = text.slice(pos);
+      var m = rest.match(open);
+      if (!m){ segments.push({ type:"markdown", text:text.slice(pos) }); break; }
+      var start = pos + m.index;
+      if (start > pos) segments.push({ type:"markdown", text:text.slice(pos, start) });
+      var afterOpen = start + m[0].length;
+      var cm = text.slice(afterOpen).match(close);
+      if (!cm){
+        // unclosed fence: treat the remainder as plain markdown, don't hide it
+        segments.push({ type:"markdown", text:text.slice(start) });
+        break;
+      }
+      var inner = text.slice(afterOpen, afterOpen + cm.index);
+      var params = {};
+      (m[2] || "").trim().split(/\s+/).forEach(function(kv){
+        if (!kv) return;
+        var p = kv.split("=");
+        if (p.length === 2) params[p[0]] = p[1];
+      });
+      segments.push({ type:"widget", widget:m[1].toLowerCase(), params:params, text:inner });
+      pos = afterOpen + cm.index + cm[0].length;
+    }
+    return segments;
+  }
+
+  // Dispatch by widget type. Unknown type → render its content as plain
+  // markdown (graceful — a future widget type still reads as its raw content).
+  function renderWidget(seg){
+    if (seg.widget === "outline"){
+      return '<div class="widget-outline" data-level="' + String(levelDepth(seg.params.level)) + '">'
+        + mdToHtml(seg.text) + '</div>';
+    }
+    // unknown widget: plain markdown, no box, nothing hidden
+    return mdToHtml(seg.text);
+  }
+
+  // Map a declared entry level (I | A | 1 | a) to a starting depth index into
+  // the sequence [ I . A . 1 . a . (1) . (a) ]. Default: arabic '1' → depth 2.
+  function levelDepth(level){
+    switch (String(level || "1")){
+      case "I": return 0;
+      case "A": return 1;
+      case "1": return 2;
+      case "a": return 3;
+      default:  return 2;   // bare / unrecognized → arabic
+    }
   }
 
   // ---------------------------------------------------- foldable outline
@@ -621,23 +723,38 @@
   // because document content must never open partially hidden.
   // Read-only: fold/unfold to navigate; no editing.
 
-  // label for a given depth (0-based) and 1-based index among siblings.
-  // Sequence entering at arabic: 1 . a . (1) . (a) . then repeat parenthetical
-  // deepenings. Gets silly deep, still usable — chosen over roman, which is
-  // reserved (in Mark's register) for legislative titles, not actions.
-  function outlineLabel(depth, idx){
-    // depth 0: 1 2 3   depth 1: a b c   depth 2: (1)(2)   depth 3:(a)(b)
-    // depth 4: 1 2 ... (cycle repeats with no bracket change past 3; still legible)
-    var mod = depth % 4;
-    if (mod === 0) return idx + ".";
-    if (mod === 1) return alpha(idx) + ".";
-    if (mod === 2) return "(" + idx + ")";
-    return "(" + alpha(idx) + ")";
+  // The legal-outline register, as an absolute sequence of levels:
+  //   0: I.   1: A.   2: 1.   3: a.   4: (1)   5: (a)
+  // A widget declares its ENTRY level (which index it starts at) — a slate's
+  // priority outline enters at arabic (index 2), because actions live at the
+  // numeric register; a title/statute-shaped document might enter at I
+  // (index 0). Beyond index 5 the parenthetical alpha repeats — gets silly
+  // deep, still usable, and preferred to roman for actions. Indentation also
+  // carries depth; the label is the citable/readable marker.
+  //
+  // level = the ABSOLUTE level index (entry level + how deep within the widget).
+  function outlineLabel(level, idx){
+    switch (level){
+      case 0: return roman(idx) + ".";        // I II III
+      case 1: return ualpha(idx) + ".";       // A B C
+      case 2: return idx + ".";               // 1 2 3
+      case 3: return alpha(idx) + ".";        // a b c
+      case 4: return "(" + idx + ")";         // (1)(2)
+      default: return "(" + alpha(idx) + ")"; // (a)(b) and beyond
+    }
   }
   function alpha(n){ // 1->a, 26->z, 27->aa
     var s = "";
     while (n > 0){ var r = (n - 1) % 26; s = String.fromCharCode(97 + r) + s; n = Math.floor((n - 1)/26); }
     return s;
+  }
+  function ualpha(n){ return alpha(n).toUpperCase(); }
+  function roman(n){
+    var map = [[1000,"m"],[900,"cm"],[500,"d"],[400,"cd"],[100,"c"],[90,"xc"],
+               [50,"l"],[40,"xl"],[10,"x"],[9,"ix"],[5,"v"],[4,"iv"],[1,"i"]];
+    var s = "";
+    for (var i=0;i<map.length;i++){ while(n>=map[i][0]){ s+=map[i][1]; n-=map[i][0]; } }
+    return s.toUpperCase();
   }
 
   function mkCtl(){
@@ -670,17 +787,19 @@
   }
 
   // ---- list folding: wrap each parent <li>'s child list in a .foldbody ----
-  function foldLists(root){
+  // baseLevel = the absolute level index the outermost list enters at (from
+  // the widget's declared entry level). Deeper lists add to it.
+  function foldLists(root, baseLevel){
     var lists = root.querySelectorAll("ul, ol");
     Array.prototype.forEach.call(lists, function(list){
-      // number the immediate children at this list's depth
-      var depth = listDepth(list, root);
+      // absolute level = entry level + how deep this list nests within root
+      var level = baseLevel + listDepth(list, root);
       var idx = 0;
       Array.prototype.forEach.call(list.children, function(li){
         if (li.tagName !== "LI") return;
         idx++;
         var childList = directChildList(li);
-        var num = mkNum(outlineLabel(depth, idx));
+        var num = mkNum(outlineLabel(level, idx));
         if (childList){
           li.classList.add("fold");
           var ctl = mkCtl();
@@ -753,9 +872,14 @@
 
   function foldify(root){
     if (!root) return;
-    // headings first (coarse structure), then lists within the body
+    // entry level declared on the widget container (default arabic → 2)
+    var base = parseInt(root.getAttribute("data-level"), 10);
+    if (isNaN(base)) base = 2;
+    // headings inside a widget fold (coarse structure) but are NOT numbered —
+    // a heading here is the region's title, not a ranked entry. Lists carry the
+    // ranked numbering, entering at the declared level.
     foldHeadings(root);
-    foldLists(root);
+    foldLists(root, base);
   }
 
   // --------------------------------------------------------------- filter
