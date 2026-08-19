@@ -95,6 +95,13 @@
   #railhead .rver{
     font-family:var(--mono); font-size:11px; color:var(--ink-3); margin-left:2px;
   }
+  #refreshbtn{
+    margin-left:auto; align-self:center; width:26px; height:26px; flex:0 0 auto;
+    border:1px solid var(--edge-2); border-radius:7px; background:var(--paper);
+    color:var(--ink-2); cursor:pointer; font-size:14px; line-height:1;
+  }
+  #refreshbtn:hover{ border-color:var(--link); color:var(--ink) }
+  #refreshbtn.busy{ opacity:.5; pointer-events:none }
   /* filter + sort share one row; sort sits right, over the recency column */
   #railctl{ display:flex; align-items:center; gap:8px; margin-top:12px; }
   #filter{
@@ -104,15 +111,15 @@
     padding:8px 10px; outline:none;
   }
   #filter:focus{ border-color:var(--link) }
-  #sortsel{
+  #sortsel, #scopesel{
     flex:0 0 auto; cursor:pointer; user-select:none;
     font-family:var(--mono); font-size:10.5px; letter-spacing:.03em;
     color:var(--ink-2); background:var(--paper);
     border:1px solid var(--edge-2); border-radius:7px; padding:8px 9px;
     white-space:nowrap;
   }
-  #sortsel:hover{ border-color:var(--link); color:var(--ink) }
-  #sortsel .lbl{ color:var(--ink-3) }
+  #sortsel:hover, #scopesel:hover{ border-color:var(--link); color:var(--ink) }
+  #sortsel .lbl, #scopesel .lbl{ color:var(--ink-3) }
   #tree{ overflow:auto; padding:8px 6px 24px; flex:1 1 auto; -webkit-overflow-scrolling:touch; }
 
   /* every node (folder or file) is a row; depth sets the indent via --d */
@@ -201,7 +208,8 @@
      outlines; the title and prose of a document are untouched. The box is
      the outline widget's own presentation (other widget types may not box).
      All fold controls / numbers are added to the DOM only — the file stays
-     clean markdown. Default fully unfolded; nothing persists. */
+     clean markdown. Nothing persists; the slate class's per-section
+     display defaults are ruled in applyClassSections. */
 
   /* the box: visually declares "this region is an outline" */
   .md .widget-outline{
@@ -250,9 +258,13 @@
   .md .widget-outline li.leafnum > .onum{ margin-right:.5em; }
   .md .widget-outline li.leafnum{ padding-left:2.4em; position:relative; }
   .md .widget-outline li.leafnum > .onum{ position:absolute; left:0; top:.05em; }
-  /* heading folds inside a widget: control aligns to the heading baseline */
-  .md .widget-outline h1.fold > .foldctl,.md .widget-outline h2.fold > .foldctl,
-  .md .widget-outline h3.fold > .foldctl,.md .widget-outline h4.fold > .foldctl{ top:.4em; }
+  /* heading folds: a container div (.hfold) carries the fold, so the heading
+     element stays clean of block children (the v0.2.x nesting defect: folded
+     content inherited the heading's size and the em gutters swelled with it) */
+  .md .hfold{ margin-top:1.2em; }
+  .md .hfold > h1, .md .hfold > h2, .md .hfold > h3, .md .hfold > h4{ margin-top:0; }
+  .md .hfold > .foldctl{ top:.35em; }
+  .md .widget-outline > .hfold:first-child{ margin-top:0; }
 
   #status{ padding:34px 28px; color:var(--ink-3); font-family:var(--mono); font-size:13px; }
   #status.err{ color:#a3402d } @media (prefers-color-scheme:dark){ #status.err{ color:#e0876f } }
@@ -294,10 +306,11 @@
 <div id="shell">
   <aside id="rail">
     <div id="railhead">
-      <div class="title">DocStore <span class="rver" id="rver"></span> <span class="who" id="who"></span></div>
+      <div class="title">DocStore <span class="rver" id="rver"></span> <span class="who" id="who"></span> <button id="refreshbtn" aria-label="Refresh from the store" title="Refresh the tree and the open document">⟳</button></div>
       <div id="railctl">
         <input id="filter" type="text" placeholder="filter by path…" autocomplete="off" spellcheck="false">
         <div id="sortsel" title="Toggle file sort order"><span class="lbl">sort:</span> <span id="sortval">recent</span></div>
+        <div id="scopesel" title="Toggle tree scope"><span class="lbl">view:</span> <span id="scopeval">docs</span></div>
       </div>
     </div>
     <div id="tree"></div>
@@ -318,7 +331,7 @@
 (function(){
   "use strict";
 
-  var READER_VERSION = "v0.2.1";
+  var READER_VERSION = "v0.3.0";
   var BASE = "https://vjkuksmwycnklkfpngtq.supabase.co/functions/v1/docstore";
 
   var secret = "";
@@ -328,6 +341,12 @@
   // Directories are ALWAYS alphabetical and never move — only files reorder.
   // Default: recent. Not persisted; a session choice.
   var sortMode = "recent";
+  // tree scope: "docs" (documents/ only) or "store" (the four top-level
+  // trees as peers). Default: docs, on EVERY open — session-only, never
+  // persisted; default-off is the safety property (18 Aug ruling). The
+  // server filters every entry per identity either way, so scope changes
+  // what STRUCTURE is visible, never whose material.
+  var scopeMode = "docs";
 
   var $ = function(id){ return document.getElementById(id); };
 
@@ -393,6 +412,31 @@
     });
   }
 
+  // --------------------------------------------- tree fetch, scope-aware
+  var ROOTS = ["documents", "intake", "archive", "versions"];
+  function fetchTree(){
+    if (scopeMode !== "store"){
+      return api("tree").then(function(res){
+        if (!res.ok) throw new Error("tree " + res.status);
+        return res.body.files || [];
+      });
+    }
+    // store scope: the same tree call against the four top-level prefixes,
+    // merged. Identity filtering happens server-side per entry.
+    return Promise.all(ROOTS.map(function(r){
+      return api("tree", "prefix=" + encodeURIComponent(r))
+        .then(function(res){ return res.ok ? (res.body.files || []) : []; });
+    })).then(function(sets){
+      return Array.prototype.concat.apply([], sets);
+    });
+  }
+  function refreshTree(){
+    return fetchTree().then(function(list){
+      files = list;
+      buildTree($("filter").value);
+    });
+  }
+
   // ------------------------------------------------------------------ tree
   // Persisted open/closed state, keyed per owner-tree so each device — and
   // each person — remembers independently. Falls back silently if storage
@@ -415,10 +459,14 @@
         JSON.stringify(openState));
     } catch(e){ /* storage unavailable — no memory this session, no error */ }
   }
-  // default: owners open, deeper folders closed, unless remembered otherwise
-  function isOpen(key, isOwner){
+  // default: person-owned trees open, everything else closed, unless
+  // remembered otherwise. In store scope the area roots (intake, archive,
+  // versions) arrive as owner rows too — those default CLOSED, since
+  // versions/ alone runs to hundreds of objects.
+  function isOpen(key, isOwner, name){
     if (key in openState) return openState[key];
-    return !!isOwner;   // owners default open, dirs default closed
+    if (!isOwner) return false;
+    return name === "mark" || name === "anastasia" || name === "shared";
   }
 
   // Build a nested model grouped by owner. Each node is an owner, a dir, or a file.
@@ -515,7 +563,7 @@
       }
 
       var owner = (node.type === "owner");
-      var open = isOpen(key, owner);
+      var open = isOpen(key, owner, node.name);
       var spring = f && subtreeHasMatch(node);   // filter springs a branch open, without persisting
       var show = open || spring;
 
@@ -533,7 +581,7 @@
             + '<span class="fname">'+esc(node.name)+'</span>' });
       }
       el.onclick = function(){
-        openState[key] = !isOpen(key, owner);   // an explicit toggle persists
+        openState[key] = !isOpen(key, owner, node.name);   // an explicit toggle persists
         saveState();
         buildTree($("filter").value);
       };
@@ -624,6 +672,9 @@
       Array.prototype.forEach.call(doc.querySelectorAll(".widget-outline"), function(w){
         foldify(w);
       });
+      // then the class-section display defaults, which sit on the same
+      // fold machinery one level up
+      applyClassSections(doc.querySelector("article.md"));
     }
     $("read").scrollTop = 0;
   }
@@ -719,9 +770,9 @@
   // up in roman/alpha title-land): 1. a. (1) (a) ... . Depth is also carried
   // by indentation; the number is the citable/readable marker.
   //
-  // Default: FULLY UNFOLDED. Nothing persists — every open starts fully open,
-  // because document content must never open partially hidden.
-  // Read-only: fold/unfold to navigate; no editing.
+  // Default: fully unfolded, EXCEPT the slate class's ruled section defaults
+  // (see applyClassSections below). Nothing persists — a fold is a reading
+  // act, not a setting. Read-only: fold/unfold to navigate; no editing.
 
   // The legal-outline register, as an absolute sequence of levels:
   //   0: I.   1: A.   2: 1.   3: a.   4: (1)   5: (a)
@@ -772,18 +823,21 @@
     n.className = "onum"; n.textContent = label;
     return n;
   }
+  // set a fold node's state; used by the controls and by the per-section
+  // display defaults
+  function setFold(node, collapsed){
+    var ctl = node.querySelector(":scope > .foldctl");
+    if (!ctl) return;
+    node.classList.toggle("collapsed", collapsed);
+    ctl.querySelector(".plus").classList.toggle("off", !collapsed);   // expanded -> + off
+    ctl.querySelector(".minus").classList.toggle("off", collapsed);   // collapsed -> - off
+  }
   // wire a control to collapse/expand a node element that owns a .foldbody
   function wireCtl(node){
     var ctl = node.querySelector(":scope > .foldctl");
     if (!ctl) return;
-    var plus = ctl.querySelector(".plus"), minus = ctl.querySelector(".minus");
-    function setState(collapsed){
-      node.classList.toggle("collapsed", collapsed);
-      plus.classList.toggle("off", !collapsed);   // expanded -> + off
-      minus.classList.toggle("off", collapsed);   // collapsed -> - off
-    }
-    plus.onclick = function(){ if (node.classList.contains("collapsed")) setState(false); };
-    minus.onclick = function(){ if (!node.classList.contains("collapsed")) setState(true); };
+    ctl.querySelector(".plus").onclick = function(){ setFold(node, false); };
+    ctl.querySelector(".minus").onclick = function(){ setFold(node, true); };
   }
 
   // ---- list folding: wrap each parent <li>'s child list in a .foldbody ----
@@ -836,17 +890,20 @@
   }
 
   // ---- heading folding: each heading owns siblings until next >= heading ----
-  function foldHeadings(root){
+  function foldHeadings(root, min){
+    min = min || 1;   // headings shallower than this level pass through unwrapped
     var kids = Array.prototype.slice.call(root.children);
     var hLevel = function(el){ var m = /^H([1-6])$/.exec(el.tagName); return m ? +m[1] : 0; };
-    // process from the top; for each heading, gather its body and wrap it
+    // process from the top; for each heading, gather its body and wrap
+    // heading + body together in a CONTAINER div that carries the fold.
+    // Block content must never nest inside the heading element itself —
+    // that was the v0.2.x defect: folded content inherited the heading's
+    // 22px semibold and the em-based gutters swelled with it.
     for (var i=0;i<kids.length;i++){
       var el = kids[i];
       var lvl = hLevel(el);
-      if (!lvl) continue;
+      if (!lvl || lvl < min) continue;
       // gather following siblings until a heading of level <= lvl
-      var body = document.createElement("div");
-      body.className = "foldbody";
       var j = i + 1, moved = [];
       while (j < kids.length){
         var nxt = kids[j];
@@ -855,18 +912,21 @@
         moved.push(nxt); j++;
       }
       if (moved.length === 0) continue;   // nothing to fold under this heading
-      el.classList.add("fold");
-      var ctl = mkCtl();
-      el.insertBefore(ctl, el.firstChild);
-      // place body right after the heading, move gathered nodes into it
-      el.parentNode.insertBefore(body, el.nextSibling);
+      var wrap = document.createElement("div");
+      wrap.className = "fold hfold";
+      var body = document.createElement("div");
+      body.className = "foldbody";
+      root.insertBefore(wrap, el);
+      wrap.appendChild(el);
       moved.forEach(function(m){ body.appendChild(m); });
-      // the foldbody must be a child of the heading's node for the CSS
-      // ".fold.collapsed > .foldbody" rule — so nest body inside the heading
-      el.appendChild(body);
-      wireCtl(el);
-      // re-read children since DOM changed
+      wrap.appendChild(body);
+      wrap.insertBefore(mkCtl(), wrap.firstChild);
+      wireCtl(wrap);
+      // deeper headings fold within this section's body
+      foldHeadings(body, min);
+      // re-read children and continue after the wrapper
       kids = Array.prototype.slice.call(root.children);
+      i = kids.indexOf(wrap);
     }
   }
 
@@ -880,6 +940,56 @@
     // ranked numbering, entering at the declared level.
     foldHeadings(root);
     foldLists(root, base);
+  }
+
+  // ------------------------------------------- per-section fold defaults
+  //
+  // The slate class's four sections carry ruled display defaults (17-18 Aug):
+  //   Orientation      -> folds CLOSED entire; only "+ Orientation" shows
+  //   Standing State   -> section open; entries show their TOP LEVEL only
+  //   Pending Actions  -> section open; entries show their TOP LEVEL only
+  //   Log              -> untouched
+  // Purpose: scan, find, expand — never a compound wall. The band: only a
+  // document carrying at least two recognized section headings is treated
+  // as class-shaped; every other document still opens fully unfolded.
+  var CLASS_SECTIONS = {
+    "orientation":     { fold: true,  entries: false },
+    "standing state":  { fold: false, entries: true  },
+    "pending actions": { fold: false, entries: true  },
+    "log":             { fold: false, entries: false }
+  };
+  function sectionKey(el){
+    var t = (el.textContent || "").trim().toLowerCase();
+    for (var k in CLASS_SECTIONS){
+      if (new RegExp("^" + k + "\\b").test(t)) return k;
+    }
+    return null;
+  }
+  function applyClassSections(article){
+    if (!article) return;
+    var heads = article.querySelectorAll("h1,h2,h3,h4"), hits = 0;
+    Array.prototype.forEach.call(heads, function(h){ if (sectionKey(h)) hits++; });
+    if (hits < 2) return;
+    // fold the document's sections (H2 and deeper; the H1 title stays put)
+    foldHeadings(article, 2);
+    Array.prototype.forEach.call(article.querySelectorAll(".hfold"), function(wrap){
+      var h = wrap.querySelector(":scope > h1, :scope > h2, :scope > h3, :scope > h4");
+      if (!h) return;
+      var key = sectionKey(h);
+      if (!key) return;
+      var rule = CLASS_SECTIONS[key];
+      if (rule.fold) setFold(wrap, true);
+      if (rule.entries){
+        var body = wrap.querySelector(":scope > .foldbody");
+        if (!body) return;
+        Array.prototype.forEach.call(body.querySelectorAll(".widget-outline"), function(w){
+          Array.prototype.forEach.call(
+            w.querySelectorAll(":scope > ul > li.fold, :scope > ol > li.fold"),
+            function(li){ setFold(li, true); }
+          );
+        });
+      }
+    });
   }
 
   // --------------------------------------------------------------- filter
@@ -896,12 +1006,45 @@
     buildTree($("filter").value);
   }
 
+  // ---------------------------------------------------------- scope toggle
+  function toggleScope(){
+    scopeMode = (scopeMode === "docs") ? "store" : "docs";
+    $("scopeval").textContent = scopeMode;
+    refreshTree();
+  }
+
+  // -------------------------------------------------------------- refresh
+  // Re-fetches both panes: the view loads once at open while concurrent
+  // sessions write continuously, so staleness is the normal state, not the
+  // exception. One tap brings the tree and the open document current.
+  function refreshAll(){
+    var btn = $("refreshbtn");
+    btn.classList.add("busy");
+    var jobs = [refreshTree()];
+    if (selected){
+      var keep = $("read").scrollTop;
+      jobs.push(api("file", "path=" + encodeURIComponent(selected)).then(function(res){
+        if (res.ok){
+          $("cver").textContent = res.body.version
+            ? ("v·" + String(res.body.version).slice(0,8)) : "";
+          render(selected, res.body.content || "");
+          $("read").scrollTop = keep;
+        }
+      }));
+    }
+    Promise.all(jobs).catch(function(){}).then(function(){
+      btn.classList.remove("busy");
+    });
+  }
+
   // ----------------------------------------------------------------- wire
   $("rver").textContent = READER_VERSION;
   $("enter").onclick = openStore;
   $("secret").addEventListener("keydown", function(e){ if (e.key === "Enter") openStore(); });
   $("filter").addEventListener("input", onFilter);
   $("sortsel").onclick = toggleSort;
+  $("scopesel").onclick = toggleScope;
+  $("refreshbtn").onclick = refreshAll;
   $("menubtn").onclick = function(){ $("rail").classList.toggle("open"); };
 
   // if a secret is already in the hash (bookmarked/reloaded), use it
