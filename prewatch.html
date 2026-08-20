@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Pre-Watch — Overwatch prototype</title>
+<style>
+  :root{
+    --paper:#fbfaf7; --panel:#f3f1ec; --edge:#e4e0d7; --edge-2:#d3cec2;
+    --ink:#23211c; --ink-2:#5c584e; --ink-3:#8a857a;
+    --ok:#5a7a5e; --ok-bg:#e8efe8; --warn:#b07a1e; --warn-bg:#f4ead2;
+    --bad:#a3402d; --bad-bg:#f3e0da; --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --paper:#1a1917; --panel:#211f1c; --edge:#302d28; --edge-2:#3d3a34;
+      --ink:#e7e3d9; --ink-2:#b3aea1; --ink-3:#847f74;
+      --ok:#95c09a; --ok-bg:#22301f; --warn:#d9b872; --warn-bg:#332a17;
+      --bad:#e0876f; --bad-bg:#3a231d;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--paper); color:var(--ink); font-family:var(--sans);
+    font-size:16px; line-height:1.5; -webkit-text-size-adjust:100%; padding:0 0 60px;}
+  header{position:sticky; top:0; background:var(--paper); border-bottom:1px solid var(--edge);
+    padding:18px 22px 14px; z-index:5;}
+  .titlerow{display:flex; align-items:baseline; gap:12px; flex-wrap:wrap;}
+  h1{font-family:var(--serif); font-weight:600; font-size:24px; letter-spacing:-.01em; margin:0;}
+  .sub{font-size:12.5px; color:var(--ink-3);}
+  .overall{margin-left:auto; display:inline-flex; align-items:center; gap:8px; font-size:13px;
+    font-weight:600; padding:4px 12px; border-radius:20px; border:1px solid var(--edge-2);}
+  .dot{width:10px; height:10px; border-radius:50%; flex:0 0 auto;}
+  .meta{margin-top:8px; display:flex; align-items:center; gap:14px; font-size:12px; color:var(--ink-3);}
+  #refresh{border:1px solid var(--edge-2); border-radius:7px; background:var(--panel);
+    color:var(--ink-2); cursor:pointer; font-size:12px; padding:5px 10px; font-family:var(--sans);}
+  #refresh:hover{border-color:var(--ink-3); color:var(--ink);}
+  main{max-width:760px; margin:0 auto; padding:22px;}
+  .card{border:1px solid var(--edge); border-left-width:5px; border-radius:10px; background:var(--panel);
+    padding:14px 16px; margin:0 0 12px;}
+  .card .top{display:flex; align-items:center; gap:10px;}
+  .card .name{font-weight:600; font-size:16px;}
+  .badge{margin-left:auto; font-family:var(--mono); font-size:11px; letter-spacing:.05em;
+    text-transform:uppercase; padding:3px 9px; border-radius:5px; font-weight:600;}
+  .card .detail{font-size:13.5px; color:var(--ink-2); margin-top:8px;}
+  .card .when{font-family:var(--mono); font-size:11.5px; color:var(--ink-3); margin-top:6px;}
+  .ok{border-left-color:var(--ok)}   .ok .badge{background:var(--ok-bg); color:var(--ok)}
+  .warn{border-left-color:var(--warn)} .warn .badge{background:var(--warn-bg); color:var(--warn)}
+  .bad{border-left-color:var(--bad)} .bad .badge{background:var(--bad-bg); color:var(--bad)}
+  .stale-note{color:var(--bad); font-weight:600;}
+  #msg{color:var(--ink-3); font-family:var(--mono); font-size:13px; padding:8px 0;}
+  .empty{padding:40px 0; text-align:center; color:var(--ink-3); font-family:var(--serif); font-size:18px;}
+  footer{max-width:760px; margin:0 auto; padding:4px 22px; color:var(--ink-3); font-size:11.5px; font-style:italic;}
+</style>
+</head>
+<body>
+<header>
+  <div class="titlerow">
+    <h1>Pre-Watch</h1>
+    <span class="sub">Overwatch prototype · the result store, one system at a time</span>
+    <span class="overall" id="overall"><span class="dot" id="overall-dot"></span><span id="overall-txt">…</span></span>
+  </div>
+  <div class="meta">
+    <button id="refresh">↻ refresh</button>
+    <span id="refreshed">—</span>
+    <span>auto every 60s</span>
+  </div>
+</header>
+<main>
+  <div id="cards"></div>
+  <div id="msg"></div>
+</main>
+<footer>The absence of a fresh row is the alarm — a system that stops writing goes RED on its staleness window, not on a written failure.</footer>
+
+<script>
+(function(){
+  "use strict";
+  var SUPABASE_URL = "https://vjkuksmwycnklkfpngtq.supabase.co";
+  var SUPABASE_KEY = "sb_publishable_2gnanut8Zvt6cyt8BBCUfw_e4ZU81YA";
+
+  // Per-system staleness window in HOURS (prototype: hardcoded; Overwatch's
+  // config table replaces this). A system with no fresh row inside its window
+  // is RED regardless of its last written status.
+  var WINDOWS = { "docstore-backup": 26 };
+  var DEFAULT_WINDOW_H = 26;
+
+  var $ = function(id){ return document.getElementById(id); };
+  function ago(iso){
+    var d = new Date(iso), s = (Date.now() - d.getTime())/1000;
+    if (s < 90) return "just now";
+    if (s < 3600) return Math.round(s/60) + " min ago";
+    if (s < 86400) return (s/3600).toFixed(1) + " h ago";
+    return Math.round(s/86400) + " d ago";
+  }
+  function esc(s){ return (s||"").replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
+
+  // Health of one system's latest row: stale window dominates; else status maps.
+  function health(row){
+    var winH = WINDOWS[row.system] != null ? WINDOWS[row.system] : DEFAULT_WINDOW_H;
+    var ageH = (Date.now() - new Date(row.at).getTime())/3600000;
+    if (ageH > winH) return { cls:"bad", label:"STALE", stale:true, winH:winH };
+    var st = (row.status||"").toLowerCase();
+    if (st === "ok" || st === "complete") return { cls:"ok", label:"OK", stale:false, winH:winH };
+    if (st === "partial") return { cls:"warn", label:"PARTIAL", stale:false, winH:winH };
+    if (st === "failed" || st === "error") return { cls:"bad", label:"FAILED", stale:false, winH:winH };
+    return { cls:"warn", label:(row.status||"?").toUpperCase(), stale:false, winH:winH };
+  }
+
+  function render(rows){
+    // latest row per system
+    var latest = {};
+    rows.forEach(function(r){ if (!latest[r.system] || new Date(r.at) > new Date(latest[r.system].at)) latest[r.system] = r; });
+    var systems = Object.keys(latest).sort();
+    var cards = $("cards"); cards.innerHTML = "";
+    if (systems.length === 0){ cards.innerHTML = '<div class="empty">No systems have reported yet.</div>'; setOverall("warn","no data"); return; }
+
+    var worst = "ok";
+    systems.forEach(function(sys){
+      var r = latest[sys], h = health(r);
+      if (h.cls === "bad") worst = "bad"; else if (h.cls === "warn" && worst !== "bad") worst = "warn";
+      var el = document.createElement("div");
+      el.className = "card " + h.cls;
+      var staleLine = h.stale
+        ? '<div class="when stale-note">No report in ' + ago(r.at) + ' — past its ' + h.winH + ' h window.</div>'
+        : '<div class="when">last report ' + esc(ago(r.at)) + ' · ' + esc(new Date(r.at).toLocaleString()) + ' · window ' + h.winH + ' h</div>';
+      el.innerHTML =
+        '<div class="top"><span class="name">' + esc(sys) + '</span>' +
+        '<span class="badge">' + h.label + '</span></div>' +
+        (r.detail ? '<div class="detail">' + esc(r.detail) + '</div>' : '') +
+        staleLine;
+      cards.appendChild(el);
+    });
+    setOverall(worst, worst === "ok" ? "all systems nominal" : worst === "warn" ? "attention" : "action needed");
+  }
+
+  function setOverall(cls, txt){
+    var colors = { ok:"var(--ok)", warn:"var(--warn)", bad:"var(--bad)" };
+    $("overall-dot").style.background = colors[cls] || "var(--ink-3)";
+    $("overall-txt").textContent = txt;
+    $("overall").style.borderColor = colors[cls] || "var(--edge-2)";
+    $("overall-txt").style.color = colors[cls] || "var(--ink-2)";
+  }
+
+  function load(){
+    $("msg").textContent = "loading…";
+    var url = SUPABASE_URL + "/rest/v1/overwatch_results?select=*&order=at.desc&limit=200";
+    fetch(url, { headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + SUPABASE_KEY } })
+      .then(function(r){ if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function(rows){ render(rows); $("msg").textContent = ""; $("refreshed").textContent = "refreshed " + new Date().toLocaleTimeString(); })
+      .catch(function(e){ $("msg").textContent = "Could not load results: " + (e.message||e); });
+  }
+
+  $("refresh").onclick = load;
+  load();
+  setInterval(load, 60000);
+})();
+</script>
+</body>
+</html>
