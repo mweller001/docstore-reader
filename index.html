@@ -170,6 +170,19 @@
     overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #crumbs .cver{ margin-left:auto; font-family:var(--mono); font-size:11px; color:var(--ink-3);
     flex:0 0 auto; }
+  /* Copy File: top right of the file display pane header (Mark's placement,
+     19 Aug). Copies the RAW file content — not the rendered view — so a
+     deploy paste is byte-faithful. Hidden until a document is open. */
+  #copybtn{
+    display:none; align-items:center; gap:5px; flex:0 0 auto;
+    border:1px solid var(--edge-2); border-radius:7px; background:var(--panel);
+    color:var(--ink-2); cursor:pointer; font-family:var(--mono); font-size:11px;
+    padding:5px 9px; line-height:1;
+  }
+  #copybtn.on{ display:inline-flex; }
+  #copybtn:hover{ border-color:var(--link); color:var(--ink); }
+  #copybtn.ok{ border-color:var(--shared); color:var(--shared); }
+  #copybtn.fail{ border-color:#a3402d; color:#a3402d; }
   #menubtn{ display:none; }
 
   #doc{ max-width:760px; margin:0 auto; padding:34px 28px 96px; }
@@ -320,6 +333,7 @@
       <button id="menubtn" aria-label="Show the tree">☰</button>
       <span class="cpath" id="cpath">Nothing open</span>
       <span class="cver" id="cver"></span>
+      <button id="copybtn" aria-label="Copy the raw file to the clipboard" title="Copy the raw file content to the clipboard">⧉ Copy File</button>
     </div>
     <div id="doc" class="empty"><div class="placeholder">Pick a document from the tree.</div></div>
   </main>
@@ -331,12 +345,16 @@
 (function(){
   "use strict";
 
-  var READER_VERSION = "v0.3.0";
+  var READER_VERSION = "v0.3.1";
   var BASE = "https://vjkuksmwycnklkfpngtq.supabase.co/functions/v1/docstore";
 
   var secret = "";
   var files = [];        // [{path,size,updated_at}]
   var selected = null;
+  // raw content of the open document, exactly as fetched — the Copy File
+  // button copies THIS, never the rendered DOM, so a deploy paste is
+  // byte-faithful to the store.
+  var rawText = "";
   // file sort within a directory: "recent" (updated_at desc) or "alpha".
   // Directories are ALWAYS alphabetical and never move — only files reorder.
   // Default: recent. Not persisted; a session choice.
@@ -644,6 +662,8 @@
   }
 
   function render(path, text){
+    rawText = text;
+    $("copybtn").classList.add("on");
     var doc = $("doc");
     var lower = path.toLowerCase();
     var isMd = /\.md$/.test(lower);
@@ -1013,6 +1033,50 @@
     refreshTree();
   }
 
+  // ------------------------------------------------------------ copy file
+  // Copies the raw content of the open document to the clipboard. Clipboard
+  // API first (needs a secure context — Pages is https); textarea/execCommand
+  // fallback for anything older. Button flashes ✓ on success, ✕ on failure —
+  // never a blocking dialog.
+  var copyFlashTimer = null;
+  function copyFlash(cls, label){
+    var btn = $("copybtn");
+    clearTimeout(copyFlashTimer);
+    btn.classList.remove("ok", "fail");
+    btn.classList.add(cls);
+    btn.textContent = label;
+    copyFlashTimer = setTimeout(function(){
+      btn.classList.remove("ok", "fail");
+      btn.textContent = "⧉ Copy File";
+    }, 1600);
+  }
+  function copyFallback(text){
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed"; ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch(e){ ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function copyFile(){
+    if (!selected) return;
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(rawText).then(function(){
+        copyFlash("ok", "✓ Copied");
+      }, function(){
+        var ok = copyFallback(rawText);
+        copyFlash(ok ? "ok" : "fail", ok ? "✓ Copied" : "✕ Failed");
+      });
+    } else {
+      var ok = copyFallback(rawText);
+      copyFlash(ok ? "ok" : "fail", ok ? "✓ Copied" : "✕ Failed");
+    }
+  }
+
   // -------------------------------------------------------------- refresh
   // Re-fetches both panes: the view loads once at open while concurrent
   // sessions write continuously, so staleness is the normal state, not the
@@ -1045,6 +1109,7 @@
   $("sortsel").onclick = toggleSort;
   $("scopesel").onclick = toggleScope;
   $("refreshbtn").onclick = refreshAll;
+  $("copybtn").onclick = copyFile;
   $("menubtn").onclick = function(){ $("rail").classList.toggle("open"); };
 
   // if a secret is already in the hash (bookmarked/reloaded), use it
