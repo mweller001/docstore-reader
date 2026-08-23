@@ -84,7 +84,7 @@
   // Per-system staleness window in HOURS (prototype: hardcoded; Overwatch's
   // config table replaces this). A system with no fresh row inside its window
   // is RED regardless of its last written status.
-  var WINDOWS = { "docstore-backup": 26, "prompt-engine": 2 };
+  var WINDOWS = { "docstore-backup": 26, "prompt-engine": 2, "overwatch-test": 2 };
   var DEFAULT_WINDOW_H = 26;
 
   var $ = function(id){ return document.getElementById(id); };
