@@ -113,13 +113,21 @@
     // latest row per system
     var latest = {};
     rows.forEach(function(r){ if (!latest[r.system] || new Date(r.at) > new Date(latest[r.system].at)) latest[r.system] = r; });
-    var systems = Object.keys(latest).sort();
+    // Worst-first sort (17 AUG ruling: red moves to the top, never found by
+    // scrolling): bad > warn > ok, alphabetical within a severity.
+    var healths = {};
+    Object.keys(latest).forEach(function(s){ healths[s] = health(latest[s]); });
+    var RANK = { bad: 0, warn: 1, ok: 2 };
+    var systems = Object.keys(latest).sort(function(a, b){
+      var d = RANK[healths[a].cls] - RANK[healths[b].cls];
+      return d !== 0 ? d : a.localeCompare(b);
+    });
     var cards = $("cards"); cards.innerHTML = "";
     if (systems.length === 0){ cards.innerHTML = '<div class="empty">No systems have reported yet.</div>'; setOverall("warn","no data"); return; }
 
     var worst = "ok";
     systems.forEach(function(sys){
-      var r = latest[sys], h = health(r);
+      var r = latest[sys], h = healths[sys];
       if (h.cls === "bad") worst = "bad"; else if (h.cls === "warn" && worst !== "bad") worst = "warn";
       var el = document.createElement("div");
       el.className = "card " + h.cls;
