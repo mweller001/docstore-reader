@@ -38,6 +38,13 @@
   #refresh{border:1px solid var(--edge-2); border-radius:7px; background:var(--panel);
     color:var(--ink-2); cursor:pointer; font-size:12px; padding:5px 10px; font-family:var(--sans);}
   #refresh:hover{border-color:var(--ink-3); color:var(--ink);}
+  #back{border:1px solid var(--edge-2); border-radius:7px; background:var(--panel);
+    color:var(--ink-2); cursor:pointer; font-size:13px; padding:5px 12px; font-family:var(--sans);}
+  #back:hover{border-color:var(--ink-3); color:var(--ink);}
+  .viewhead{font-family:var(--serif); font-size:17px; margin:2px 0 14px; color:var(--ink-2);}
+  .card.row{padding:10px 14px; margin-bottom:8px;}
+  .payload{display:none; margin:8px 0 0; padding:10px; background:var(--paper); border:1px solid var(--edge);
+    border-radius:7px; font-family:var(--mono); font-size:11.5px; line-height:1.45; overflow-x:auto; color:var(--ink-2);}
   main{max-width:760px; margin:0 auto; padding:22px;}
   .card{border:1px solid var(--edge); border-left-width:5px; border-radius:10px; background:var(--panel);
     padding:14px 16px; margin:0 0 12px;}
@@ -59,8 +66,9 @@
 <body>
 <header>
   <div class="titlerow">
+    <button id="back" style="display:none">← all systems</button>
     <h1>Pre-Watch</h1>
-    <span class="sub">Overwatch prototype · the result store, one system at a time</span>
+    <span class="sub">Overwatch prototype · <span id="ver"></span> · the result store, one system at a time</span>
     <span class="overall" id="overall"><span class="dot" id="overall-dot"></span><span id="overall-txt">…</span></span>
   </div>
   <div class="meta">
@@ -78,6 +86,10 @@
 <script>
 (function(){
   "use strict";
+  // Pre-watch v0.2.0 — the drill-down release (25 Aug 2026): tap a card for that
+  // system's instances, ← returns. The list-only prototype is retroactively
+  // v0.1.x. Bump VERSION on every deployed change from here.
+  var VERSION = "0.2.0";
   var SUPABASE_URL = "https://vjkuksmwycnklkfpngtq.supabase.co";
   var SUPABASE_KEY = "sb_publishable_2gnanut8Zvt6cyt8BBCUfw_e4ZU81YA";
 
@@ -86,6 +98,10 @@
   // is RED regardless of its last written status.
   var WINDOWS = { "docstore-backup": 26, "prompt-engine": 2, "overwatch-test": 2 };
   var DEFAULT_WINDOW_H = 26;
+  var DRILL_LIMIT = 50;
+
+  // Current view: "list", or a system name while drilled in.
+  var view = "list";
 
   var $ = function(id){ return document.getElementById(id); };
   function ago(iso){
@@ -107,6 +123,16 @@
     if (st === "partial") return { cls:"warn", label:"PARTIAL", stale:false, winH:winH };
     if (st === "failed" || st === "error") return { cls:"bad", label:"FAILED", stale:false, winH:winH };
     return { cls:"warn", label:(row.status||"?").toUpperCase(), stale:false, winH:winH };
+  }
+
+  // Status of one instance row, no staleness: staleness is a property of the
+  // LATEST row only; a historical row is judged by what it wrote.
+  function statusCls(row){
+    var st = (row.status||"").toLowerCase();
+    if (st === "ok" || st === "complete") return { cls:"ok", label:"OK" };
+    if (st === "partial") return { cls:"warn", label:"PARTIAL" };
+    if (st === "failed" || st === "error") return { cls:"bad", label:"FAILED" };
+    return { cls:"warn", label:(row.status||"?").toUpperCase() };
   }
 
   function render(rows){
@@ -139,9 +165,52 @@
         '<span class="badge">' + h.label + '</span></div>' +
         (r.detail ? '<div class="detail">' + esc(r.detail) + '</div>' : '') +
         staleLine;
+      el.style.cursor = "pointer";
+      el.onclick = function(){ openSystem(sys); };
       cards.appendChild(el);
     });
     setOverall(worst, worst === "ok" ? "all systems nominal" : worst === "warn" ? "attention" : "action needed");
+  }
+
+  // Drill-down: one system's instances, newest first. Tap a row to expand its
+  // data payload; ← all systems returns to the list.
+  function renderDrill(rows){
+    var cards = $("cards"); cards.innerHTML = "";
+    var head = document.createElement("div");
+    head.className = "viewhead";
+    head.textContent = view + " — last " + rows.length + " instance" + (rows.length === 1 ? "" : "s") + ", newest first" + (rows.length ? " · tap a row for its data payload" : "");
+    cards.appendChild(head);
+    if (rows.length === 0){
+      var em = document.createElement("div");
+      em.className = "empty"; em.textContent = "No rows recorded for this system.";
+      cards.appendChild(em); return;
+    }
+    rows.forEach(function(r){
+      var s = statusCls(r);
+      var el = document.createElement("div");
+      el.className = "card row " + s.cls;
+      var payload = null;
+      try { payload = (r.data !== null && r.data !== undefined) ? JSON.stringify(r.data, null, 2) : null; }
+      catch(e){ payload = String(r.data); }
+      el.innerHTML =
+        '<div class="top"><span class="when" style="margin-top:0">' + esc(new Date(r.at).toLocaleString()) + ' · ' + esc(ago(r.at)) + '</span>' +
+        '<span class="badge">' + s.label + '</span></div>' +
+        (r.detail ? '<div class="detail">' + esc(r.detail) + '</div>' : '') +
+        (payload ? '<pre class="payload">' + esc(payload) + '</pre>' : '');
+      var pre = el.querySelector(".payload");
+      if (pre){
+        el.style.cursor = "pointer";
+        el.onclick = function(){ pre.style.display = pre.style.display === "block" ? "none" : "block"; };
+      }
+      cards.appendChild(el);
+    });
+  }
+
+  function openSystem(sys){
+    view = sys;
+    $("back").style.display = "";
+    $("overall").style.display = "none";
+    load();
   }
 
   function setOverall(cls, txt){
@@ -152,15 +221,30 @@
     $("overall-txt").style.color = colors[cls] || "var(--ink-2)";
   }
 
+  // Loads whichever view is current; auto-refresh keeps refreshing it.
   function load(){
     $("msg").textContent = "loading…";
-    var url = SUPABASE_URL + "/rest/v1/overwatch_results?select=*&order=at.desc&limit=200";
+    var url = view === "list"
+      ? SUPABASE_URL + "/rest/v1/overwatch_results?select=*&order=at.desc&limit=200"
+      : SUPABASE_URL + "/rest/v1/overwatch_results?select=*&system=eq." + encodeURIComponent(view) + "&order=at.desc&limit=" + DRILL_LIMIT;
+    var forView = view;
     fetch(url, { headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + SUPABASE_KEY } })
       .then(function(r){ if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-      .then(function(rows){ render(rows); $("msg").textContent = ""; $("refreshed").textContent = "refreshed " + new Date().toLocaleTimeString(); })
+      .then(function(rows){
+        if (forView !== view) return;
+        if (view === "list") render(rows); else renderDrill(rows);
+        $("msg").textContent = ""; $("refreshed").textContent = "refreshed " + new Date().toLocaleTimeString();
+      })
       .catch(function(e){ $("msg").textContent = "Could not load results: " + (e.message||e); });
   }
 
+  $("back").onclick = function(){
+    view = "list";
+    $("back").style.display = "none";
+    $("overall").style.display = "";
+    load();
+  };
+  $("ver").textContent = "v" + VERSION;
   $("refresh").onclick = load;
   load();
   setInterval(load, 60000);
